@@ -27,6 +27,9 @@ const usageAPI = "https://api.anthropic.com/api/oauth/usage"
 // ErrNoToken means Claude Code has no saved OAuth token (logged out).
 var ErrNoToken = errors.New("no OAuth access token")
 
+// ErrUnauthorized means the OAuth token was rejected (expired or revoked).
+var ErrUnauthorized = errors.New("unauthorized")
+
 // Client fetches Claude usage.
 type Client struct {
 	// Bin is the claude executable; empty means look it up on PATH.
@@ -467,6 +470,9 @@ func (c *Client) FetchAPI(ctx context.Context) (*usage.Claude, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return nil, fmt.Errorf("usage api: %w", err)
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("usage api: %w (HTTP %d)", ErrUnauthorized, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("usage api: HTTP %d", resp.StatusCode)

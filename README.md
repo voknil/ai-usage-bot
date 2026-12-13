@@ -30,7 +30,13 @@ API billing today: $2.19 (gpt-5 $2.15, gpt-5-mini $0.03)
 ✅ Updated: 08:16 (0m ago)
 ```
 
-An inline **↻ Refresh** button refreshes everything on demand. When Claude Code is logged out, a **🔑 Sign in to Claude** button appears too: tap it, open the OAuth link the bot sends (from any device), and send the confirmation code back in the chat. The bot deletes the code message, passes the code to `claude auth login` and refreshes. `/cancel` aborts a pending sign-in.
+An inline **↻ Refresh** button refreshes everything on demand. When a provider's credentials are missing or rejected (logged out, expired token, HTTP 401), a **🔑 Claude**, **🔑 Codex** or **🔑 Kimi** button appears too — never on plain network errors. Everything is done from the chat, without shell access:
+
+- **Claude**: the bot sends an OAuth link; open it on any device and send the confirmation code back. The bot deletes the code message and passes it to `claude auth login`.
+- **Codex**: the bot starts `codex login --device-auth` and sends the link and one-time code; confirm on your phone, nothing to send back.
+- **Kimi**: open the Kimi Code console, create an API key and send it back; the bot deletes the message and pipes the key to `codexbar config set-api-key --stdin`.
+
+`/cancel` aborts a pending sign-in.
 
 ## Features
 

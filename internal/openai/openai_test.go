@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -96,6 +97,28 @@ func TestFetchIndependentHalves(t *testing.T) {
 	c.Run = func(context.Context, string, ...string) ([]byte, error) { return nil, context.DeadlineExceeded }
 	if _, err := c.Fetch(context.Background()); err == nil {
 		t.Fatal("expected an error when nothing could be read")
+	}
+}
+
+func TestCodexAuthErrorClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"auth kind", `[{"provider":"codex","error":{"code":1,"kind":"auth","message":"Not logged in"}}]`, true},
+		{"login message", `[{"provider":"codex","error":{"code":1,"kind":"provider","message":"Login required"}}]`, true},
+		{"network error", `[{"provider":"codex","error":{"code":1,"kind":"provider","message":"connection timed out"}}]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseCodex([]byte(tc.body))
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if got := errors.Is(err, ErrCodexAuth); got != tc.want {
+				t.Errorf("Is(ErrCodexAuth) = %v, want %v (%v)", got, tc.want, err)
+			}
+		})
 	}
 }
 
@@ -197,6 +220,9 @@ func TestAdditionalUsageSurfacesProviderError(t *testing.T) {
 	p := (*got)[0]
 	if p.Err != "Kimi auth token is invalid or expired please re-login" || len(p.Windows) != 0 {
 		t.Fatalf("provider = %+v", p)
+	}
+	if !p.AuthErr {
+		t.Error("expired Kimi token must set AuthErr")
 	}
 }
 

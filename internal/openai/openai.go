@@ -75,6 +75,9 @@ func (c *Client) Fetch(ctx context.Context) (*usage.OpenAI, error) {
 		codex, err := c.fetchCodex(ctx, bin)
 		if err != nil {
 			out.CodexErr = true
+			if errors.Is(err, ErrCodexAuth) {
+				out.CodexAuthErr = true
+			}
 			errs = append(errs, err)
 		} else {
 			out.Codex = codex
@@ -107,7 +110,31 @@ type codexWindow struct {
 	ResetsAt    string   `json:"resetsAt"`
 }
 
+// ErrCodexAuth means the Codex login is missing or has expired.
+var ErrCodexAuth = errors.New("codex login required")
+
+func isAuthFailure(kind, msg string) bool {
+	if strings.EqualFold(kind, "auth") {
+		return true
+	}
+	m := strings.ToLower(msg)
+	for _, kw := range []string{
+		"unauthorized", "http 401", "http 403", "not logged in", "login required",
+		"log in", "sign in", "token is invalid", "token is expired", "invalid api key",
+		"no available fetch strategy",
+	} {
+		if strings.Contains(m, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 type codexEntry struct {
+	Error *struct {
+		Kind    string `json:"kind"`
+		Message string `json:"message"`
+	} `json:"error"`
 	Usage struct {
 		AccountEmail string       `json:"accountEmail"`
 		Primary      *codexWindow `json:"primary"`
@@ -148,6 +175,12 @@ func ParseCodex(data []byte) (*usage.Codex, error) {
 		FreeResets: e.Usage.ResetCredits.AvailableCount,
 	}
 	if c.Session == nil && c.Week == nil {
+		if e.Error != nil {
+			if isAuthFailure(e.Error.Kind, e.Error.Message) {
+				return nil, fmt.Errorf("%w: %s", ErrCodexAuth, shortReason(e.Error.Message))
+			}
+			return nil, errors.New(shortReason(e.Error.Message))
+		}
 		return nil, errors.New("codexbar reported no usage windows")
 	}
 	return c, nil
@@ -270,20 +303,21 @@ func (c *Client) AdditionalUsage(ctx context.Context) (*[]usage.Provider, error)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			p.Windows, p.Err = c.providerWindows(ctx, bin, p.Key)
+			p.Windows, p.Err, p.AuthErr = c.providerWindows(ctx, bin, p.Key)
 		}()
 	}
 	wg.Wait()
 	return &providers, nil
 }
 
-func (c *Client) providerWindows(ctx context.Context, bin, provider string) ([]usage.Window, string) {
+func (c *Client) providerWindows(ctx context.Context, bin, provider string) ([]usage.Window, string, bool) {
 	data, err := c.Run(ctx, bin, "usage", "--provider", provider, "--format", "json")
 	if err != nil {
-		return nil, "codexbar read error"
+		return nil, "codexbar read error", false
 	}
 	var entries []struct {
 		Error *struct {
+			Kind    string `json:"kind"`
 			Message string `json:"message"`
 		} `json:"error"`
 		Usage struct {
@@ -313,10 +347,10 @@ func (c *Client) providerWindows(ctx context.Context, bin, provider string) ([]u
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &entries); err != nil {
-		return nil, "unreadable codexbar output"
+		return nil, "unreadable codexbar output", false
 	}
 	if len(entries) == 0 {
-		return nil, ""
+		return nil, "", false
 	}
 	var windows []usage.Window
 	e := entries[0].Usage
@@ -373,9 +407,10 @@ func (c *Client) providerWindows(ctx context.Context, bin, provider string) ([]u
 		windows = append(windows, usage.Window{Key: "d" + strconv.Itoa(i), Label: label, Percent: used * 100})
 	}
 	if len(windows) == 0 && entries[0].Error != nil {
-		return nil, shortReason(entries[0].Error.Message)
+		e := entries[0].Error
+		return nil, shortReason(e.Message), isAuthFailure(e.Kind, e.Message)
 	}
-	return windows, ""
+	return windows, "", false
 }
 
 // shortReason trims a provider error to one short line for the status message.

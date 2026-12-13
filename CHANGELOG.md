@@ -12,7 +12,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - Extra quota pools reported by CodexBar (`extraRateWindows` and `details`), such as Kimi's monthly Total usage (shown as `monthly`).
 - Moonshot AI (Kimi) public status page (`status.moonshot.cn`) alongside Anthropic and OpenAI.
 - Signed-in account email under the Claude and Codex sections when reported.
-- **🔑 Sign in to Claude** button on the status message when Claude is logged out: the bot sends the OAuth link, accepts the confirmation code in the owner's chat (deleting the code message) and completes `claude auth login` without shell access. `/cancel` aborts it.
+- Sign-in buttons (**🔑 Claude**, **🔑 Codex**, **🔑 Kimi**) on the status message when a provider's credentials are missing or rejected (not on transient network errors), without shell access: Claude via OAuth link + pasted code, Codex via `codex login --device-auth`, Kimi via an API key piped to `codexbar config set-api-key --stdin`. Pasted codes and keys are deleted from the chat; `/cancel` aborts.
 - `PROVIDERS` setting to choose providers explicitly instead of detecting them.
 - `doctor` command: reads every source and prints a preview without sending anything.
 - Tests for parsers, rendering, alert logic and the whole Telegram flow against a fake Bot API.

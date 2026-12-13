@@ -84,8 +84,10 @@ type OpenAI struct {
 	CapturedAt time.Time
 	Codex      *Codex
 	CodexErr   bool
-	Billing    *Billing
-	BillingErr bool
+	// CodexAuthErr says Codex failed because its login expired or is missing.
+	CodexAuthErr bool
+	Billing      *Billing
+	BillingErr   bool
 }
 
 // Service is a public status-page summary.
@@ -116,7 +118,9 @@ type Provider struct {
 	Name       string
 	CapturedAt time.Time
 	// Err is a short read-failure reason shown when Windows is empty.
-	Err     string
+	Err string
+	// AuthErr says the failure is missing or expired credentials.
+	AuthErr bool
 	Windows []Window
 }
 

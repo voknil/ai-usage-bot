@@ -25,7 +25,6 @@ const (
 	callbackDismiss       = "dismiss_alert"
 	callbackRefresh       = "refresh"
 	callbackRefreshLegacy = "refresh_claude_usage"
-	callbackLogin         = "login_claude"
 
 	buttonIdle    = "↻ Refresh"
 	buttonBusy    = "⏳ Refreshing…"
@@ -78,11 +77,13 @@ type cached[T any] struct {
 
 // Bot is the running service.
 type Bot struct {
-	tg            *telegram.Client
-	src           Sources
-	opt           Options
-	log           *slog.Logger
-	startLoginCmd func(context.Context, func(string)) (*loginProcess, error)
+	tg             *telegram.Client
+	src            Sources
+	opt            Options
+	log            *slog.Logger
+	startClaudeCmd func(context.Context, func(string)) (*loginProcess, error)
+	startCodexCmd  func(context.Context, func(string)) (*loginProcess, error)
+	setKimiKey     func(context.Context, string) error
 
 	mu         sync.Mutex // serialises refreshes and guards everything below
 	claude     cached[usage.Claude]
@@ -106,12 +107,14 @@ func New(tg *telegram.Client, src Sources, opt Options, log *slog.Logger) (*Bot,
 		opt.Location = time.Local
 	}
 	b := &Bot{
-		tg:            tg,
-		src:           src,
-		opt:           opt,
-		log:           log,
-		startLoginCmd: startClaudeLogin,
-		services:      make([]cached[usage.Service], len(src.Services)),
+		tg:             tg,
+		src:            src,
+		opt:            opt,
+		log:            log,
+		startClaudeCmd: startClaudeLogin,
+		startCodexCmd:  startCodexLogin,
+		setKimiKey:     setKimiAPIKey,
+		services:       make([]cached[usage.Service], len(src.Services)),
 	}
 	if err := state.LoadJSON(opt.MessagePath, &b.msg); err != nil {
 		return nil, err
@@ -405,7 +408,7 @@ func (b *Bot) handleMessage(ctx context.Context, m *telegram.Message) {
 		b.log.Warn("ignoring message from another chat", "chat_id", m.Chat.ID)
 		return
 	}
-	if b.handleLoginCode(ctx, m) {
+	if b.handleLoginInput(ctx, m) {
 		return
 	}
 	cmd, _, _ := strings.Cut(strings.TrimSpace(m.Text), " ")
@@ -441,7 +444,16 @@ func (b *Bot) handleCallback(ctx context.Context, q *telegram.CallbackQuery) {
 		ack(b.dismiss(ctx, q.Message))
 		return
 	}
-	if q.Data != callbackRefresh && q.Data != callbackRefreshLegacy && q.Data != callbackLogin {
+	var login loginKind
+	switch q.Data {
+	case callbackLoginClaude:
+		login = loginClaude
+	case callbackLoginCodex:
+		login = loginCodex
+	case callbackLoginKimi:
+		login = loginKimi
+	case callbackRefresh, callbackRefreshLegacy:
+	default:
 		ack("Unknown action")
 		return
 	}
@@ -450,9 +462,9 @@ func (b *Bot) handleCallback(ctx context.Context, q *telegram.CallbackQuery) {
 		ack("Not allowed here")
 		return
 	}
-	if q.Data == callbackLogin {
+	if login != "" {
 		ack("")
-		b.startLogin(ctx, q.Message.Chat.ID)
+		b.startLogin(ctx, q.Message.Chat.ID, login)
 		return
 	}
 	// Stop the spinner right away; the button itself shows progress.

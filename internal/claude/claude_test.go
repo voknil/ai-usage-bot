@@ -2,6 +2,7 @@ package claude
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -131,6 +132,18 @@ func TestFetchPrefersAPIAndFallsBackToCLI(t *testing.T) {
 	u, err = c.Fetch(context.Background())
 	if err != nil || u.Source != "cli" || u.Week.Percent != 34 {
 		t.Fatalf("cli path: %+v %v", u, err)
+	}
+}
+
+func TestFetchAPIUnauthorized(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "expired", http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	c := New("", credsFile(t, "tok"))
+	c.Endpoint = srv.URL
+	if _, err := c.FetchAPI(context.Background()); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("401 must wrap ErrUnauthorized, got %v", err)
 	}
 }
 
