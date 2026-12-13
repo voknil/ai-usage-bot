@@ -56,12 +56,13 @@ type Options struct {
 	// MonthlyThresholds applies to monthly pools and budgets.
 	MonthlyThresholds []float64
 	// Order lists providers in the order they should appear in the message.
-	Order       []string
-	MessagePath string
-	AlertPath   string
-	OffsetPath  string
-	Location    *time.Location
-	Now         func() time.Time
+	Order         []string
+	ClaudeAccount string
+	MessagePath   string
+	AlertPath     string
+	OffsetPath    string
+	Location      *time.Location
+	Now           func() time.Time
 }
 
 type message struct {
@@ -211,6 +212,7 @@ func (b *Bot) snapshot() render.Snapshot {
 	s := render.Snapshot{
 		ClaudeEnabled:     b.src.Claude != nil,
 		Claude:            b.claude.val,
+		ClaudeAccount:     b.opt.ClaudeAccount,
 		ClaudeErr:         b.claudeErr,
 		OpenAI:            b.openai.val,
 		OpenAIErr:         b.openaiErr,

@@ -91,6 +91,7 @@ func execute(ctx context.Context, cmd string, cfg *config.Config, log *slog.Logg
 		Thresholds:        cfg.Thresholds,
 		MonthlyThresholds: cfg.MonthlyThresholds,
 		Order:             cfg.Order,
+		ClaudeAccount:     claude.New(cfg.ClaudeBin, cfg.CredentialsFile).Account(),
 		MessagePath:       cfg.MessageStatePath(),
 		AlertPath:         cfg.AlertStatePath(),
 		OffsetPath:        cfg.OffsetPath(),
@@ -152,6 +153,7 @@ func doctor(ctx context.Context, src bot.Sources, cfg *config.Config) error {
 	}
 
 	snap.ClaudeEnabled = src.Claude != nil
+	snap.ClaudeAccount = claude.New(cfg.ClaudeBin, cfg.CredentialsFile).Account()
 	if src.Claude != nil {
 		v, err := src.Claude(ctx)
 		report("claude", err)

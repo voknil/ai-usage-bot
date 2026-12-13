@@ -41,10 +41,12 @@ type Snapshot struct {
 	Order     []string
 	Providers []usage.Provider
 	Claude    *usage.Claude
-	ClaudeErr error
-	OpenAI    *usage.OpenAI
-	OpenAIErr error
-	Services  []ServiceView
+	// ClaudeAccount is the configured Claude account email when usage is unavailable.
+	ClaudeAccount string
+	ClaudeErr     error
+	OpenAI        *usage.OpenAI
+	OpenAIErr     error
+	Services      []ServiceView
 }
 
 // Status renders the status message. now and loc fix the clock and time zone.
@@ -85,9 +87,15 @@ func (r renderer) status(s Snapshot) string {
 		sec := providerSection{rank: providerRank(s.Order, "claude"), preview: providerPreview{text: "Claude —"}}
 		sec.lines = append(sec.lines, "", "◆ Claude Code")
 		if s.Claude == nil {
+			if s.ClaudeAccount != "" {
+				sec.lines = append(sec.lines, "👤 "+s.ClaudeAccount)
+			}
 			sec.lines = append(sec.lines, unavailableLine(s.ClaudeErr))
 		} else {
 			c := s.Claude
+			if c.Account != "" {
+				sec.lines = append(sec.lines, "👤 "+c.Account)
+			}
 			special := c.Others
 			if x := c.Extra; x != nil && x.Enabled && x.Percent != nil {
 				special = append(append([]usage.Window(nil), special...), usage.Window{Label: "monthly budget", Percent: *x.Percent})
@@ -110,6 +118,9 @@ func (r renderer) status(s Snapshot) string {
 		}
 		sec.lines = append(sec.lines, "", "◆ OpenAI / Codex")
 		if codex != nil {
+			if codex.Account != "" {
+				sec.lines = append(sec.lines, "👤 "+codex.Account)
+			}
 			sec.lines = append(sec.lines, r.window("5h", codex.Session, risk), r.window("Weekly", codex.Week, risk))
 		} else {
 			sec.lines = append(sec.lines, unavailableLine(s.OpenAIErr))

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -31,6 +32,8 @@ type Client struct {
 	// Bin is the claude executable; empty means look it up on PATH.
 	Bin             string
 	CredentialsFile string
+	// ConfigFile is Claude Code's .claude.json, read for the account email.
+	ConfigFile string
 	// Keychain also looks for the OAuth token in the macOS login keychain
 	// (where Claude Code keeps it on macOS) when the credentials file has none.
 	Keychain bool
@@ -50,11 +53,43 @@ func New(bin, credentialsFile string) *Client {
 	return &Client{
 		Bin:             bin,
 		CredentialsFile: credentialsFile,
+		ConfigFile:      defaultConfigFile(),
 		HTTP:            &http.Client{Timeout: 8 * time.Second},
 		Endpoint:        usageAPI,
 		Run:             runCommand,
 		Now:             time.Now,
 	}
+}
+
+func defaultConfigFile() string {
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return filepath.Join(dir, ".claude.json")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".claude.json")
+}
+
+// Account returns the signed-in account email from .claude.json, or "".
+func (c *Client) Account() string {
+	if c.ConfigFile == "" {
+		return ""
+	}
+	data, err := os.ReadFile(c.ConfigFile) //nolint:gosec // path is operator configuration
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		OAuthAccount struct {
+			EmailAddress string `json:"emailAddress"`
+		} `json:"oauthAccount"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return ""
+	}
+	return cfg.OAuthAccount.EmailAddress
 }
 
 // Available reports whether Claude Code looks installed or logged in here:
@@ -79,10 +114,12 @@ func (c *Client) Available() bool {
 func (c *Client) Fetch(ctx context.Context) (*usage.Claude, error) {
 	u, apiErr := c.FetchAPI(ctx)
 	if apiErr == nil {
+		u.Account = c.Account()
 		return u, nil
 	}
 	u, cliErr := c.FetchCLI(ctx)
 	if cliErr == nil {
+		u.Account = c.Account()
 		return u, nil
 	}
 	return nil, fmt.Errorf("claude usage unavailable: %w", errors.Join(apiErr, cliErr))

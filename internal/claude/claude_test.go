@@ -134,6 +134,22 @@ func TestFetchPrefersAPIAndFallsBackToCLI(t *testing.T) {
 	}
 }
 
+func TestAccountFromConfigFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".claude.json")
+	if err := os.WriteFile(path, []byte(`{"oauthAccount":{"emailAddress":"user@example.com"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := New("", filepath.Join(t.TempDir(), "missing.json"))
+	c.ConfigFile = path
+	if got := c.Account(); got != "user@example.com" {
+		t.Fatalf("Account() = %q", got)
+	}
+	c.ConfigFile = filepath.Join(t.TempDir(), "missing.json")
+	if got := c.Account(); got != "" {
+		t.Fatalf("missing config must return empty account, got %q", got)
+	}
+}
+
 func TestFetchBothFail(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "no", http.StatusTooManyRequests)

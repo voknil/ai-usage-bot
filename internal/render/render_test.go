@@ -402,6 +402,29 @@ func TestMonthlyThresholds(t *testing.T) {
 	}
 }
 
+// Signed-in account emails appear under the provider's section header.
+func TestAccountLinesShown(t *testing.T) {
+	s := full()
+	s.Claude.Account = "claude@example.com"
+	s.OpenAI.Codex.Account = "codex@example.com"
+	got := Status(s, now, msk)
+	for _, want := range []string{
+		"◆ Claude Code\n👤 claude@example.com\n🟢 5h",
+		"◆ OpenAI / Codex\n👤 codex@example.com\n🟢 5h",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in\n%s", want, got)
+		}
+	}
+	if strings.Contains(Status(full(), now, msk), "👤") {
+		t.Error("no account line when emails are empty")
+	}
+	loggedOut := Snapshot{ClaudeEnabled: true, ClaudeErr: claude.ErrNoToken, ClaudeAccount: "last@example.com"}
+	if got := Status(loggedOut, now, msk); !strings.Contains(got, "◆ Claude Code\n👤 last@example.com\nNo OAuth token") {
+		t.Errorf("configured Claude email must show even when logged out:\n%s", got)
+	}
+}
+
 // Source failures show a short, single-line reason instead of log dumps.
 func TestUnavailableReasons(t *testing.T) {
 	s := Snapshot{

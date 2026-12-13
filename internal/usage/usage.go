@@ -23,6 +23,8 @@ type Claude struct {
 	CapturedAt time.Time
 	// Source says where the numbers came from ("oauth_api", "cli").
 	Source string
+	// Account is the signed-in account email, empty when unknown.
+	Account string
 	// Session is the rolling 5-hour window, Week the all-models weekly one.
 	Session *Window
 	Week    *Window
