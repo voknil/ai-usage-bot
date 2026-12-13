@@ -30,7 +30,7 @@ API billing today: $2.19 (gpt-5 $2.15, gpt-5-mini $0.03)
 ✅ Updated: 08:16 (0m ago)
 ```
 
-An inline **↻ Обновить сейчас ✅** button refreshes everything on demand.
+An inline **↻ Refresh** button refreshes everything on demand.
 
 ## Features
 
@@ -38,7 +38,8 @@ An inline **↻ Обновить сейчас ✅** button refreshes everything 
 - **Every provider is optional.** Only have Claude Code, only Codex, or only an OpenAI key? The bot detects what is installed and shows just that; with nothing found it still shows the providers' public status. Set `PROVIDERS` to override the detection.
 - **Claude Code** limits (session, week, per-model) from the OAuth usage API, falling back to `claude /usage`.
 - **Codex** 5-hour and weekly limits through [CodexBar](https://codexbar.app), and **OpenAI API spend** for today through the organization costs API. Each part is optional and independent.
-- **Threshold alerts** (85 % and 95 % by default) as separate messages, retracted automatically when the window resets.
+- **Additional providers** enabled in CodexBar appear automatically when CodexBar is installed. The bot shows any quota windows they report.
+- **Threshold alerts** (85% and 95% by default) appear in the status and as separate Telegram messages. Tap **Dismiss** to delete a warning. Warnings are also retracted when the quota resets.
 - **Public status** of Anthropic and OpenAI; components and incidents are listed only when something is wrong.
 - **One static binary**, no dependencies, no runtime other than the tools it reads from. A failing source keeps its last good value instead of blanking the message.
 - **Safe by default**: the bot token is never logged, only the owner's chat can press the button, state files are private (`0600`), the `.env` file is parsed, not executed.
@@ -130,9 +131,12 @@ Settings come from the environment and an optional `.env` file (`BOT_ENV` points
 | `REFRESH_INTERVAL` | `1m` | How often to refresh |
 | `CACHE_TTL` | `4m` | How long a fetched value is reused |
 | `ALERT_THRESHOLDS` | `85,95` | Percentages that trigger a warning |
+| `MONTHLY_ALERT_THRESHOLDS` | *(from `ALERT_THRESHOLDS`)* | Separate percentages for monthly pools and budgets, e.g. `70,90` |
 | `PROVIDERS` | `auto` | `auto` detects what is installed; or list exactly `claude`, `openai` (comma-separated) |
+| `PROVIDER_ORDER` | *(default order)* | Order of providers in the message, e.g. `kimi,codex,claude`. Unlisted providers keep their place after the listed ones; providers in a warning still float to the top of the preview |
 | `CLAUDE_BIN` | *(from `PATH`)* | The `claude` executable |
 | `CLAUDE_CREDENTIALS_FILE` | `~/.claude/.credentials.json` | Where the OAuth token is read from, if present |
+| `CLAUDE_KEYCHAIN` | `false` | macOS only: also read Claude Code's OAuth token from the login keychain when the credentials file has none. Switches Claude from `claude /usage` to the usage API, which adds per-model limits (e.g. Fable) and the **extra usage (credits)** line |
 | `CODEXBAR_BIN` | *(from `PATH`)* | The `codexbar` executable; without it the Codex lines are skipped |
 | `OPENAI_ADMIN_KEY` | *(empty)* | Enables API spend. Needs an **Admin** key with only `api.usage.read` |
 | `BOT_ENV` | `.env` | Path to the dotenv file. Alias: `CLAUDE_STATUS_BOT_ENV` |
@@ -171,11 +175,3 @@ Go 1.22 or newer. Every provider is a small package with its own parser tests; t
 ## License
 
 MIT. See [LICENSE](LICENSE).
-
----
-
-## По-русски
-
-`ai-usage-bot` держит в Telegram **одно сообщение** с лимитами ваших AI-подписок (Claude Code, Codex), расходом OpenAI API за сегодня и статусом сервисов, а при приближении к лимиту присылает предупреждение (по умолчанию на 85 % и 95 %). Кнопка «↻ Обновить сейчас» обновляет всё немедленно.
-
-Быстрый старт: создайте бота у @BotFather, положите токен в `.env` (`TELEGRAM_BOT_TOKEN`), проверьте источники командой `ai-usage-bot doctor`, запустите `ai-usage-bot run` и отправьте боту `/start`. Для постоянной работы — шаблоны в `deploy/` (launchd на macOS, systemd на Linux). С версии на shell можно перейти без потери сообщения и истории алертов: см. [docs/migration.md](docs/migration.md).

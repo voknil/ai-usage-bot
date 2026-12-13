@@ -34,6 +34,18 @@ func TestCrossingThresholdsNotifiesOnce(t *testing.T) {
 	s.Sent("claude_5h", 95, 102)
 }
 
+func TestTargetThresholdsOverrideDefault(t *testing.T) {
+	var s Store
+	monthly := []Target{{Key: "kimi_monthly", Label: "Kimi · monthly", Percent: 75, Thresholds: []float64{70, 90}}}
+	if plans := s.Evaluate(target(75), th); len(plans) != 0 {
+		t.Fatalf("default thresholds must not fire at 75%%: %+v", plans)
+	}
+	plans := s.Evaluate(monthly, th)
+	if len(plans) != 1 || plans[0].Notify[0].Threshold != 70 {
+		t.Fatalf("monthly thresholds must fire at 75%%: %+v", plans)
+	}
+}
+
 func TestJumpingPastBothSendsBoth(t *testing.T) {
 	var s Store
 	plans := s.Evaluate(target(97), th)

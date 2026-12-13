@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/voknil/ai-usage-bot/internal/usage"
@@ -100,6 +101,8 @@ func (c *Client) Fetch(ctx context.Context) (*usage.OpenAI, error) {
 // ---- Codex via CodexBar ----
 
 type codexWindow struct {
+	WindowMinutes int `json:"windowMinutes"`
+
 	UsedPercent *float64 `json:"usedPercent"`
 	ResetsAt    string   `json:"resetsAt"`
 }
@@ -231,4 +234,171 @@ func (c *Client) fetchBilling(ctx context.Context) (*usage.Billing, error) {
 		return nil, fmt.Errorf("costs api: HTTP %d", resp.StatusCode)
 	}
 	return ParseCosts(body)
+}
+
+// AdditionalUsage reads enabled CodexBar providers other than the dedicated
+// Claude and Codex sources. Entries with no quota remain visible in the status.
+func (c *Client) AdditionalUsage(ctx context.Context) (*[]usage.Provider, error) {
+	var providers []usage.Provider
+	bin := c.codexBin()
+	if bin == "" {
+		return &providers, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	data, err := c.Run(ctx, bin, "config", "providers", "--json")
+	if err != nil {
+		return nil, fmt.Errorf("list CodexBar providers: %w", err)
+	}
+	var configured []struct {
+		Key     string `json:"provider"`
+		Name    string `json:"displayName"`
+		Enabled bool   `json:"enabled"`
+	}
+	if err := json.Unmarshal(data, &configured); err != nil {
+		return nil, err
+	}
+	at := c.Now()
+	for _, p := range configured {
+		if p.Enabled && p.Key != "codex" && p.Key != "claude" {
+			providers = append(providers, usage.Provider{Key: p.Key, Name: p.Name, CapturedAt: at})
+		}
+	}
+	var wg sync.WaitGroup
+	for i := range providers {
+		p := &providers[i]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p.Windows, p.Err = c.providerWindows(ctx, bin, p.Key)
+		}()
+	}
+	wg.Wait()
+	return &providers, nil
+}
+
+func (c *Client) providerWindows(ctx context.Context, bin, provider string) ([]usage.Window, string) {
+	data, err := c.Run(ctx, bin, "usage", "--provider", provider, "--format", "json")
+	if err != nil {
+		return nil, "codexbar read error"
+	}
+	var entries []struct {
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Usage struct {
+			Primary   *codexWindow `json:"primary"`
+			Secondary *codexWindow `json:"secondary"`
+			Tertiary  *codexWindow `json:"tertiary"`
+			// ExtraRateWindows carries pools outside the primary/secondary/
+			// tertiary slots, e.g. Kimi's monthly Total usage. Its window form
+			// carries the reset time the details cards lack.
+			ExtraRateWindows []struct {
+				ID     string       `json:"id"`
+				Title  string       `json:"title"`
+				Window *codexWindow `json:"window"`
+			} `json:"extraRateWindows"`
+			// Details carries the same pools as UI cards with disjoint share
+			// rows; a fallback for providers that emit no window form.
+			Details []struct {
+				Title string `json:"title"`
+				Rows  []struct {
+					ID       string `json:"id"`
+					Label    string `json:"label"`
+					Progress *struct {
+						Used float64 `json:"used"`
+					} `json:"progress"`
+				} `json:"rows"`
+			} `json:"details"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return nil, "unreadable codexbar output"
+	}
+	if len(entries) == 0 {
+		return nil, ""
+	}
+	var windows []usage.Window
+	e := entries[0].Usage
+	for i, w := range []*codexWindow{e.Primary, e.Secondary, e.Tertiary} {
+		if w == nil {
+			continue
+		}
+		label := windowLabel(w.WindowMinutes, []string{"Primary limit", "Secondary limit", "Tertiary limit"}[i])
+		if window := w.window(strconv.Itoa(i), label); window != nil {
+			windows = append(windows, *window)
+		}
+	}
+	// A detail card's rows are disjoint shares of one limit, so they sum into
+	// a single window named after the card (or "monthly" for a monthly pool).
+	covered := map[string]bool{}
+	for i, x := range e.ExtraRateWindows {
+		if x.Window == nil {
+			continue
+		}
+		label := windowLabel(x.Window.WindowMinutes, "extra")
+		if strings.Contains(strings.ToLower(x.ID), "monthly") {
+			label = "monthly"
+		}
+		if w := x.Window.window("x"+strconv.Itoa(i), label); w != nil {
+			windows = append(windows, *w)
+			if x.Title != "" {
+				covered[x.Title] = true
+			}
+		}
+	}
+	for i, card := range e.Details {
+		if covered[card.Title] {
+			continue
+		}
+		var used float64
+		var rows int
+		var monthly bool
+		for _, row := range card.Rows {
+			if row.Progress != nil {
+				used += row.Progress.Used
+				rows++
+			}
+			if strings.Contains(strings.ToLower(row.ID), "monthly") {
+				monthly = true
+			}
+		}
+		if rows == 0 || card.Title == "" {
+			continue
+		}
+		label := card.Title
+		if monthly {
+			label = "monthly"
+		}
+		windows = append(windows, usage.Window{Key: "d" + strconv.Itoa(i), Label: label, Percent: used * 100})
+	}
+	if len(windows) == 0 && entries[0].Error != nil {
+		return nil, shortReason(entries[0].Error.Message)
+	}
+	return windows, ""
+}
+
+// shortReason trims a provider error to one short line for the status message.
+func shortReason(msg string) string {
+	msg = strings.Join(strings.Fields(msg), " ")
+	if len(msg) > 80 {
+		msg = msg[:77] + "..."
+	}
+	return msg
+}
+
+// windowLabel names a window after its duration ("5h", "7d", "30d"); a
+// non-positive duration falls back to the provider's own caption.
+func windowLabel(windowMinutes int, fallback string) string {
+	if windowMinutes <= 0 {
+		return fallback
+	}
+	switch {
+	case windowMinutes%1440 == 0:
+		return fmt.Sprintf("%dd", windowMinutes/1440)
+	case windowMinutes%60 == 0:
+		return fmt.Sprintf("%dh", windowMinutes/60)
+	default:
+		return fmt.Sprintf("%dm", windowMinutes)
+	}
 }

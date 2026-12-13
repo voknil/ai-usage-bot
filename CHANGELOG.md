@@ -7,6 +7,9 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `MONTHLY_ALERT_THRESHOLDS` setting for separate warning levels on monthly pools and budgets.
+- `PROVIDER_ORDER` setting to order providers in both the preview and the sections (e.g. `kimi,codex,claude`); providers in a warning still float to the top of the preview.
+- Extra quota pools reported by CodexBar (`extraRateWindows` and `details`), such as Kimi's monthly Total usage (shown as `monthly`).
 - `PROVIDERS` setting to choose providers explicitly instead of detecting them.
 - `doctor` command: reads every source and prints a preview without sending anything.
 - Tests for parsers, rendering, alert logic and the whole Telegram flow against a fake Bot API.
@@ -25,6 +28,11 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - Claude Code `statusLine` capture script.
 
 ### Fixed
+- The preview line no longer hides the other windows when one crosses a threshold: the riskiest window is
+  shown alongside the next-most-exhausted one (e.g. `week 87% · 5h 45%`).
+- Resets more than a week away name the date (`Jan 12`) instead of just the weekday and clock time.
+- The footer timestamp accounts for additional CodexBar providers too, not only Claude and OpenAI.
+- Empty provider sections show a short failure reason (logged out, HTTP error, provider error) instead of a generic message.
 - Pressing the refresh button after the status message was deleted recreates it even when the usage numbers have not changed.
 - Alert messages are retried on the next refresh when deleting them from Telegram fails after a window reset, instead of being forgotten while still visible in the chat.
 - Per-model Claude weekly limits (Opus, Sonnet, …) now trigger threshold alerts too.

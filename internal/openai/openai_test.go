@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -107,5 +108,120 @@ func TestNotConfigured(t *testing.T) {
 	}
 	if _, err := c.Fetch(context.Background()); err == nil {
 		t.Error("fetch without configuration must fail")
+	}
+}
+
+func TestAdditionalUsageOnlyQueriesEnabledProviders(t *testing.T) {
+	c := New("codexbar", "")
+	c.Run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		switch strings.Join(args, " ") {
+		case "config providers --json":
+			return []byte(`[{"provider":"codex","enabled":true},
+{"provider":"claude","enabled":true},{"provider":"cursor","enabled":false},
+{"provider":"gemini","displayName":"Gemini","enabled":true}]`), nil
+		case "usage --provider gemini --format json":
+			return []byte(`[{"usage":{"primary":{"usedPercent":96,"windowMinutes":1440,
+"resetsAt":"2026-11-29T00:00:00Z"}}}]`), nil
+		default:
+			t.Errorf("unexpected command: %v", args)
+			return nil, nil
+		}
+	}
+	got, err := c.AdditionalUsage(context.Background())
+	if err != nil || len(*got) != 1 {
+		t.Fatalf("providers = %v, err = %v", got, err)
+	}
+	p := (*got)[0]
+	if p.Name != "Gemini" || len(p.Windows) != 1 || p.Windows[0].Percent != 96 || p.Windows[0].Label != "1d" || p.Windows[0].ResetsAt.IsZero() {
+		t.Fatalf("provider = %+v", p)
+	}
+}
+
+// Kimi reports the 5-hour limit as the secondary window and the monthly Total
+// usage pool both as a window (with reset time) and as a details card; the
+// card must not double-report the pool.
+func TestAdditionalUsageParsesExtraRateWindows(t *testing.T) {
+	c := New("codexbar", "")
+	c.Run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		switch strings.Join(args, " ") {
+		case "config providers --json":
+			return []byte(`[{"provider":"kimi","displayName":"Kimi","enabled":true}]`), nil
+		case "usage --provider kimi --format json":
+			return []byte(`[{"usage":{"primary":null,
+"secondary":{"usedPercent":61,"windowMinutes":300,"resetsAt":"2026-12-13T11:02:30Z"},
+"tertiary":null,
+"extraRateWindows":[{"id":"kimi-monthly","title":"Total usage",
+"window":{"usedPercent":14.87,"windowMinutes":43200,"resetsAt":"2027-01-12T00:00:00Z"}}],
+"details":[{"title":"Total usage","rows":[
+{"label":"Kimi Code","progress":{"total":1,"used":0.1341}},
+{"label":"Other features","progress":{"total":1,"used":0.0016}}]}]}}]`), nil
+		default:
+			t.Errorf("unexpected command: %v", args)
+			return nil, nil
+		}
+	}
+	got, err := c.AdditionalUsage(context.Background())
+	if err != nil || len(*got) != 1 {
+		t.Fatalf("providers = %v, err = %v", got, err)
+	}
+	w := (*got)[0].Windows
+	if len(w) != 2 || w[0].Label != "5h" || w[0].Percent != 61 {
+		t.Fatalf("windows = %+v", w)
+	}
+	if w[1].Label != "monthly" || w[1].Percent != 14.87 || w[1].ResetsAt.IsZero() {
+		t.Fatalf("monthly pool = %+v", w[1])
+	}
+	if (*got)[0].CapturedAt.IsZero() {
+		t.Error("provider must record when it was captured")
+	}
+}
+
+// A provider error from CodexBar is kept as a short reason for the message.
+func TestAdditionalUsageSurfacesProviderError(t *testing.T) {
+	c := New("codexbar", "")
+	c.Run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		switch strings.Join(args, " ") {
+		case "config providers --json":
+			return []byte(`[{"provider":"kimi","displayName":"Kimi","enabled":true}]`), nil
+		case "usage --provider kimi --format json":
+			return []byte(`[{"provider":"kimi","error":{"code":1,"kind":"provider","message":"Kimi auth token is invalid or expired\nplease re-login"},"source":"auto"}]`), nil
+		default:
+			t.Errorf("unexpected command: %v", args)
+			return nil, nil
+		}
+	}
+	got, err := c.AdditionalUsage(context.Background())
+	if err != nil || len(*got) != 1 {
+		t.Fatalf("providers = %v, err = %v", got, err)
+	}
+	p := (*got)[0]
+	if p.Err != "Kimi auth token is invalid or expired please re-login" || len(p.Windows) != 0 {
+		t.Fatalf("provider = %+v", p)
+	}
+}
+
+// Without the window form the monthly pool still shows, named after the card.
+func TestAdditionalUsageFallsBackToDetailCards(t *testing.T) {
+	c := New("codexbar", "")
+	c.Run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		switch strings.Join(args, " ") {
+		case "config providers --json":
+			return []byte(`[{"provider":"kimi","displayName":"Kimi","enabled":true}]`), nil
+		case "usage --provider kimi --format json":
+			return []byte(`[{"usage":{
+"details":[{"title":"Total usage","rows":[
+{"id":"kimi-monthly-code","label":"Kimi Code","progress":{"total":1,"used":0.1341}}]}]}}]`), nil
+		default:
+			t.Errorf("unexpected command: %v", args)
+			return nil, nil
+		}
+	}
+	got, err := c.AdditionalUsage(context.Background())
+	if err != nil || len(*got) != 1 {
+		t.Fatalf("providers = %v, err = %v", got, err)
+	}
+	w := (*got)[0].Windows
+	if len(w) != 1 || w[0].Label != "monthly" || math.Abs(w[0].Percent-13.41) > 0.001 {
+		t.Fatalf("windows = %+v", w)
 	}
 }

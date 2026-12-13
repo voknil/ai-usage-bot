@@ -20,6 +20,8 @@ type Target struct {
 	Label    string
 	Percent  float64
 	ResetsAt time.Time
+	// Thresholds overrides the default thresholds for this window when non-empty.
+	Thresholds []float64
 }
 
 // WindowState is what is remembered per window. The JSON layout matches the
@@ -80,7 +82,11 @@ func (s *Store) Evaluate(targets []Target, thresholds []float64) []Plan {
 			}
 			sort.Slice(p.Delete, func(i, j int) bool { return p.Delete[i] < p.Delete[j] })
 		}
-		for _, th := range thresholds {
+		ths := t.Thresholds
+		if len(ths) == 0 {
+			ths = thresholds
+		}
+		for _, th := range ths {
 			if t.Percent >= th && !contains(st.Notified, th) {
 				p.Notify = append(p.Notify, Notice{
 					Key: t.Key, Label: t.Label, Threshold: th, Percent: t.Percent, ResetsAt: t.ResetsAt,

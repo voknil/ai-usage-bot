@@ -1,7 +1,10 @@
 // Package usage defines the data every provider produces.
 package usage
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Window is one rate-limit window: how much of it is used and when it resets.
 type Window struct {
@@ -25,6 +28,30 @@ type Claude struct {
 	Week    *Window
 	// Others are further weekly limits (per model, extra usage).
 	Others []Window
+	// Extra is the usage-credit state; nil when the source did not report it.
+	Extra *Extra
+}
+
+// Extra is Claude's pay-as-you-go "extra usage" (usage credits) that takes over
+// once the plan limits are used up.
+type Extra struct {
+	// Enabled says credits are switched on and can be spent.
+	Enabled bool
+	// Reason explains why they are off ("turned off", "spend limit reached", …).
+	Reason string
+	// Currency is an ISO code ("USD"); empty when unknown.
+	Currency string
+	// Used is the spend this month in major units (dollars).
+	Used float64
+	// Limit is the monthly cap in major units; nil means no cap.
+	Limit *float64
+	// Balance is the prepaid balance in major units; nil when not reported.
+	Balance *float64
+	// Percent is the share of the cap used, 0–100; nil without a cap.
+	Percent *float64
+	// EverEnabled says the account has used credits before, so an "off" state
+	// is worth showing rather than noise.
+	EverEnabled bool
 }
 
 // Codex is a snapshot of ChatGPT/Codex subscription limits.
@@ -79,4 +106,21 @@ type Component struct {
 type Incident struct {
 	Name   string
 	Status string
+}
+
+// Provider contains the reported quota windows for an additional provider.
+type Provider struct {
+	Key        string
+	Name       string
+	CapturedAt time.Time
+	// Err is a short read-failure reason shown when Windows is empty.
+	Err     string
+	Windows []Window
+}
+
+// IsMonthly reports whether w is a monthly pool or monthly spend budget, so
+// callers can apply monthly thresholds and labels consistently.
+func IsMonthly(w Window) bool {
+	l := strings.ToLower(w.Label)
+	return l == "monthly" || strings.HasPrefix(l, "monthly ")
 }

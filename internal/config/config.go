@@ -25,15 +25,24 @@ type Config struct {
 	// CacheTTL is how long a fetched source is considered fresh.
 	CacheTTL   time.Duration
 	Thresholds []float64
+	// MonthlyThresholds applies to monthly pools and budgets; defaults to Thresholds.
+	MonthlyThresholds []float64
 
 	ClaudeBin       string
 	CredentialsFile string
-	CodexBarBin     string
-	OpenAIAdminKey  string
+	// ClaudeKeychain lets the bot read Claude Code's OAuth token from the macOS
+	// login keychain, which unlocks credit and per-model data the CLI lacks.
+	ClaudeKeychain bool
+	CodexBarBin    string
+	OpenAIAdminKey string
 
 	// Providers, when non-empty, lists exactly the usage providers to enable
 	// ("claude", "openai"); empty means detect what is installed.
 	Providers []string
+
+	// Order lists providers in the order they should appear in the message
+	// ("kimi,codex,claude"); unlisted providers keep their place after those.
+	Order []string
 
 	LogLevel  string
 	LogFormat string
@@ -120,9 +129,22 @@ func FromLookup(get func(string) string) (*Config, error) {
 			return nil, err
 		}
 	}
+	c.MonthlyThresholds = c.Thresholds
+	if v := strings.TrimSpace(get("MONTHLY_ALERT_THRESHOLDS")); v != "" {
+		if c.MonthlyThresholds, err = parseThresholds(v); err != nil {
+			return nil, err
+		}
+	}
 
 	c.ClaudeBin = get("CLAUDE_BIN")
 	c.CredentialsFile = firstNonEmpty(get("CLAUDE_CREDENTIALS_FILE"), defaultCredentials())
+	if v := strings.TrimSpace(get("CLAUDE_KEYCHAIN")); v != "" {
+		b, perr := strconv.ParseBool(v)
+		if perr != nil {
+			return nil, fmt.Errorf("CLAUDE_KEYCHAIN: %w", perr)
+		}
+		c.ClaudeKeychain = b
+	}
 	c.CodexBarBin = get("CODEXBAR_BIN")
 	c.OpenAIAdminKey = strings.TrimSpace(get("OPENAI_ADMIN_KEY"))
 	for _, p := range strings.Split(get("PROVIDERS"), ",") {
@@ -137,6 +159,12 @@ func FromLookup(get func(string) string) (*Config, error) {
 	}
 	c.LogLevel = firstNonEmpty(get("LOG_LEVEL"), c.LogLevel)
 	c.LogFormat = firstNonEmpty(get("LOG_FORMAT"), c.LogFormat)
+	for _, p := range strings.Split(get("PROVIDER_ORDER"), ",") {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if p != "" {
+			c.Order = append(c.Order, p)
+		}
+	}
 	return c, nil
 }
 

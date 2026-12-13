@@ -12,8 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/voknil/ai-usage-bot/internal/usage"
@@ -21,17 +23,26 @@ import (
 
 const usageAPI = "https://api.anthropic.com/api/oauth/usage"
 
+// ErrNoToken means Claude Code has no saved OAuth token (logged out).
+var ErrNoToken = errors.New("no OAuth access token")
+
 // Client fetches Claude usage.
 type Client struct {
 	// Bin is the claude executable; empty means look it up on PATH.
 	Bin             string
 	CredentialsFile string
-	HTTP            *http.Client
+	// Keychain also looks for the OAuth token in the macOS login keychain
+	// (where Claude Code keeps it on macOS) when the credentials file has none.
+	Keychain bool
+	HTTP     *http.Client
 	// Endpoint overrides the usage API URL (tests).
 	Endpoint string
 	// Run executes the CLI and returns its output (tests inject a fake).
 	Run func(ctx context.Context, bin string, args ...string) ([]byte, error)
 	Now func() time.Time
+
+	verOnce sync.Once
+	version string
 }
 
 // New returns a Client with production defaults.
@@ -103,28 +114,213 @@ func (l *apiLimit) window(key, label string) *usage.Window {
 	return w
 }
 
-type apiResponse struct {
-	FiveHour       *apiLimit `json:"five_hour"`
-	SevenDay       *apiLimit `json:"seven_day"`
-	SevenDaySonnet *apiLimit `json:"seven_day_sonnet"`
-	SevenDayOpus   *apiLimit `json:"seven_day_opus"`
+type apiLimitRow struct {
+	Kind     string   `json:"kind"`
+	Group    string   `json:"group"`
+	Percent  *float64 `json:"percent"`
+	ResetsAt string   `json:"resets_at"`
+	Scope    *struct {
+		Model *struct {
+			DisplayName string `json:"display_name"`
+		} `json:"model"`
+		Surface *struct {
+			DisplayName string `json:"display_name"`
+		} `json:"surface"`
+	} `json:"scope"`
 }
 
-// ParseAPI converts the usage API response.
+type apiExtra struct {
+	IsEnabled         bool     `json:"is_enabled"`
+	MonthlyLimit      *float64 `json:"monthly_limit"`
+	UsedCredits       *float64 `json:"used_credits"`
+	Utilization       *float64 `json:"utilization"`
+	Currency          string   `json:"currency"`
+	DecimalPlaces     *int     `json:"decimal_places"`
+	DisabledReason    string   `json:"disabled_reason"`
+	UserDisabled      bool     `json:"user_disabled"`
+	SpendLimitReached bool     `json:"spend_limit_reached"`
+	CreditsEverOn     bool     `json:"credits_ever_enabled"`
+}
+
+type apiMoney struct {
+	AmountMinor *float64 `json:"amount_minor"`
+	Currency    string   `json:"currency"`
+	Exponent    *int     `json:"exponent"`
+}
+
+type apiSpend struct {
+	Used           *apiMoney       `json:"used"`
+	Limit          *apiMoney       `json:"limit"`
+	Percent        *float64        `json:"percent"`
+	Enabled        bool            `json:"enabled"`
+	DisabledReason string          `json:"disabled_reason"`
+	Balance        json.RawMessage `json:"balance"`
+}
+
+type apiResponse struct {
+	FiveHour       *apiLimit     `json:"five_hour"`
+	SevenDay       *apiLimit     `json:"seven_day"`
+	SevenDaySonnet *apiLimit     `json:"seven_day_sonnet"`
+	SevenDayOpus   *apiLimit     `json:"seven_day_opus"`
+	Limits         []apiLimitRow `json:"limits"`
+	ExtraUsage     *apiExtra     `json:"extra_usage"`
+	Spend          *apiSpend     `json:"spend"`
+}
+
+// minor converts an amount in minor units to major units.
+func minor(v float64, exp *int) float64 {
+	e := 2
+	if exp != nil {
+		e = *exp
+	}
+	for ; e > 0; e-- {
+		v /= 10
+	}
+	return v
+}
+
+func (m *apiMoney) major() (float64, bool) {
+	if m == nil || m.AmountMinor == nil {
+		return 0, false
+	}
+	return minor(*m.AmountMinor, m.Exponent), true
+}
+
+// extra builds the usage-credit state from extra_usage, filled in from spend.
+func (r *apiResponse) extra() *usage.Extra {
+	if r.ExtraUsage == nil && r.Spend == nil {
+		return nil
+	}
+	x := &usage.Extra{}
+	if e := r.ExtraUsage; e != nil {
+		x.Enabled = e.IsEnabled
+		x.EverEnabled = e.CreditsEverOn
+		x.Currency = e.Currency
+		if e.UsedCredits != nil {
+			x.Used = minor(*e.UsedCredits, e.DecimalPlaces)
+		}
+		if e.MonthlyLimit != nil {
+			l := minor(*e.MonthlyLimit, e.DecimalPlaces)
+			x.Limit = &l
+		}
+		x.Percent = e.Utilization
+		switch {
+		case e.SpendLimitReached:
+			x.Reason = "spend limit reached"
+		case e.UserDisabled:
+			x.Reason = "turned off"
+		case e.DisabledReason != "":
+			x.Reason = strings.ReplaceAll(e.DisabledReason, "_", " ")
+		}
+	}
+	if sp := r.Spend; sp != nil {
+		if !x.Enabled && sp.Enabled {
+			x.Enabled = true
+		}
+		if x.Currency == "" && sp.Used != nil {
+			x.Currency = sp.Used.Currency
+		}
+		if v, ok := sp.Used.major(); ok && (r.ExtraUsage == nil || r.ExtraUsage.UsedCredits == nil) {
+			x.Used = v
+		}
+		if v, ok := sp.Limit.major(); ok && x.Limit == nil {
+			x.Limit = &v
+		}
+		if x.Percent == nil && x.Limit != nil {
+			x.Percent = sp.Percent
+		}
+		if len(sp.Balance) > 0 && string(sp.Balance) != "null" {
+			var b apiMoney
+			if json.Unmarshal(sp.Balance, &b) == nil {
+				if v, ok := b.major(); ok {
+					x.Balance = &v
+				}
+			}
+		}
+		if x.Reason == "" && !x.Enabled && sp.DisabledReason != "" {
+			x.Reason = strings.ReplaceAll(sp.DisabledReason, "_", " ")
+		}
+	}
+	return x
+}
+
+// limitFromRow maps one entry of the limits array to a Window and its role.
+func limitFromRow(row apiLimitRow) (role string, w *usage.Window) {
+	if row.Percent == nil {
+		return "", nil
+	}
+	w = &usage.Window{Percent: *row.Percent}
+	if t, err := time.Parse(time.RFC3339, row.ResetsAt); err == nil {
+		w.ResetsAt = t
+	}
+	switch row.Kind {
+	case "session":
+		w.Key, w.Label = "five_hour", "Current session"
+		return "session", w
+	case "weekly_all":
+		w.Key, w.Label = "seven_day", "All models"
+		return "week", w
+	case "weekly_scoped":
+		name := ""
+		if row.Scope != nil && row.Scope.Model != nil {
+			name = row.Scope.Model.DisplayName
+		}
+		if name == "" && row.Scope != nil && row.Scope.Surface != nil {
+			name = row.Scope.Surface.DisplayName
+		}
+		if name == "" {
+			return "", nil
+		}
+		w.Key, w.Label = strings.ToLower(name), name
+		return "other", w
+	}
+	return "", nil
+}
+
+// ParseAPI converts the usage API response. The limits array, when present, is
+// the source of truth (it names every model-scoped limit, such as Fable); the
+// older top-level windows are the fallback.
 func ParseAPI(body []byte, now time.Time) (*usage.Claude, error) {
 	var r apiResponse
 	if err := json.Unmarshal(body, &r); err != nil {
 		return nil, fmt.Errorf("decode usage response: %w", err)
 	}
 	u := &usage.Claude{CapturedAt: now, Source: "oauth_api"}
-	u.Session = r.FiveHour.window("five_hour", "Current session")
-	u.Week = r.SevenDay.window("seven_day", "All models")
-	if w := r.SevenDaySonnet.window("sonnet", "Sonnet"); w != nil {
+	for _, row := range r.Limits {
+		switch role, w := limitFromRow(row); role {
+		case "session":
+			if u.Session == nil {
+				u.Session = w
+			}
+		case "week":
+			if u.Week == nil {
+				u.Week = w
+			}
+		case "other":
+			u.Others = append(u.Others, *w)
+		}
+	}
+	if u.Session == nil {
+		u.Session = r.FiveHour.window("five_hour", "Current session")
+	}
+	if u.Week == nil {
+		u.Week = r.SevenDay.window("seven_day", "All models")
+	}
+	has := func(label string) bool {
+		for _, o := range u.Others {
+			if strings.EqualFold(o.Label, label) {
+				return true
+			}
+		}
+		return false
+	}
+	if w := r.SevenDaySonnet.window("sonnet", "Sonnet"); w != nil && !has("Sonnet") {
 		u.Others = append(u.Others, *w)
 	}
-	if w := r.SevenDayOpus.window("opus", "Opus"); w != nil {
+	if w := r.SevenDayOpus.window("opus", "Opus"); w != nil && !has("Opus") {
 		u.Others = append(u.Others, *w)
 	}
+	u.Extra = r.extra()
 	if u.Session == nil && u.Week == nil {
 		return nil, errors.New("usage response has no limits")
 	}
@@ -137,25 +333,95 @@ type credentials struct {
 	} `json:"claudeAiOauth"`
 }
 
-// FetchAPI asks the OAuth usage endpoint. It needs the access token Claude
-// Code keeps in its credentials file (absent on macOS installs that use the
-// keychain, in which case the CLI path is used).
-func (c *Client) FetchAPI(ctx context.Context) (*usage.Claude, error) {
-	data, err := os.ReadFile(c.CredentialsFile)
-	if err != nil {
-		return nil, fmt.Errorf("credentials: %w", err)
-	}
+// keychainService is the macOS login-keychain item Claude Code stores its
+// OAuth credentials in.
+const keychainService = "Claude Code-credentials"
+
+func tokenFromJSON(data []byte) (string, error) {
 	var cred credentials
 	if err := json.Unmarshal(data, &cred); err != nil || cred.ClaudeAIOAuth.AccessToken == "" {
-		return nil, errors.New("credentials: no OAuth access token")
+		return "", ErrNoToken
+	}
+	return cred.ClaudeAIOAuth.AccessToken, nil
+}
+
+// token finds the OAuth access token: the credentials file first, then (when
+// enabled, on macOS) the login keychain.
+func (c *Client) token(ctx context.Context) (string, error) {
+	var errs []error
+	if c.CredentialsFile != "" {
+		data, err := os.ReadFile(c.CredentialsFile)
+		if err == nil {
+			if tok, terr := tokenFromJSON(data); terr == nil {
+				return tok, nil
+			} else {
+				err = terr
+			}
+		}
+		errs = append(errs, fmt.Errorf("credentials file: %w", err))
+	}
+	if c.Keychain && runtime.GOOS == "darwin" && c.Run != nil {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		out, err := c.Run(ctx, "security", "find-generic-password", "-s", keychainService, "-w")
+		if err == nil {
+			if tok, terr := tokenFromJSON(out); terr == nil {
+				return tok, nil
+			} else {
+				err = terr
+			}
+		}
+		errs = append(errs, fmt.Errorf("keychain: %w", err))
+	}
+	if len(errs) == 0 {
+		return "", errors.New("credentials: none configured")
+	}
+	return "", errors.Join(errs...)
+}
+
+// userAgent identifies as Claude Code. The usage endpoint puts clients without
+// it in a much stricter rate-limit bucket.
+func (c *Client) userAgent(ctx context.Context) string {
+	c.verOnce.Do(func() {
+		bin := c.Bin
+		if bin == "" {
+			if p, err := exec.LookPath("claude"); err == nil {
+				bin = p
+			}
+		}
+		if bin == "" || c.Run == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if out, err := c.Run(ctx, bin, "--version"); err == nil {
+			if f := strings.Fields(string(out)); len(f) > 0 {
+				c.version = f[0]
+			}
+		}
+	})
+	if c.version == "" {
+		return "claude-code"
+	}
+	return "claude-code/" + c.version
+}
+
+// FetchAPI asks the OAuth usage endpoint. It needs the access token Claude
+// Code keeps in its credentials file or, on macOS with Keychain enabled, in the
+// login keychain; without either the CLI path is used.
+func (c *Client) FetchAPI(ctx context.Context) (*usage.Claude, error) {
+	tok, err := c.token(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+cred.ClaudeAIOAuth.AccessToken)
+	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
+	req.Header.Set("User-Agent", c.userAgent(ctx))
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("usage api: %w", err)

@@ -22,21 +22,23 @@ import (
 // Callback data. The legacy value keeps buttons on messages created by the
 // shell version working.
 const (
+	callbackDismiss       = "dismiss_alert"
 	callbackRefresh       = "refresh"
 	callbackRefreshLegacy = "refresh_claude_usage"
 
-	buttonIdle    = "↻ Обновить сейчас ✅"
-	buttonBusy    = "⏳ Обновляю..."
-	buttonFailed  = "⚠️ Не вышло — повторить"
+	buttonIdle    = "↻ Refresh"
+	buttonBusy    = "⏳ Refreshing…"
+	buttonFailed  = "⚠️ Refresh failed · Retry"
 	pollTimeout   = 50
 	pollRetryWait = 5 * time.Second
 )
 
 // Sources are the data providers. Any may be nil.
 type Sources struct {
-	Claude   func(ctx context.Context) (*usage.Claude, error)
-	OpenAI   func(ctx context.Context) (*usage.OpenAI, error)
-	Services []ServiceSource
+	Claude     func(ctx context.Context) (*usage.Claude, error)
+	OpenAI     func(ctx context.Context) (*usage.OpenAI, error)
+	Services   []ServiceSource
+	Additional func(ctx context.Context) (*[]usage.Provider, error)
 }
 
 // ServiceSource is one public status page.
@@ -51,11 +53,15 @@ type Options struct {
 	RefreshInterval time.Duration
 	CacheTTL        time.Duration
 	Thresholds      []float64
-	MessagePath     string
-	AlertPath       string
-	OffsetPath      string
-	Location        *time.Location
-	Now             func() time.Time
+	// MonthlyThresholds applies to monthly pools and budgets.
+	MonthlyThresholds []float64
+	// Order lists providers in the order they should appear in the message.
+	Order       []string
+	MessagePath string
+	AlertPath   string
+	OffsetPath  string
+	Location    *time.Location
+	Now         func() time.Time
 }
 
 type message struct {
@@ -75,13 +81,16 @@ type Bot struct {
 	opt Options
 	log *slog.Logger
 
-	mu       sync.Mutex // serialises refreshes and guards everything below
-	claude   cached[usage.Claude]
-	openai   cached[usage.OpenAI]
-	services []cached[usage.Service]
-	msg      message
-	alerts   alerts.Store
-	lastText string
+	mu         sync.Mutex // serialises refreshes and guards everything below
+	claude     cached[usage.Claude]
+	openai     cached[usage.OpenAI]
+	services   []cached[usage.Service]
+	additional cached[[]usage.Provider]
+	claudeErr  error
+	openaiErr  error
+	msg        message
+	alerts     alerts.Store
+	lastText   string
 }
 
 // New loads persisted state and returns a Bot.
@@ -163,16 +172,27 @@ func (b *Bot) fresh(at time.Time, force bool) bool {
 func (b *Bot) fetchAll(ctx context.Context, force bool) {
 	if b.src.Claude != nil && !b.fresh(b.claude.at, force) {
 		if v, err := b.src.Claude(ctx); err != nil {
+			b.claudeErr = err
 			b.log.Warn("claude usage", "err", err)
 		} else {
+			b.claudeErr = nil
 			b.claude = cached[usage.Claude]{v, b.opt.Now()}
 		}
 	}
 	if b.src.OpenAI != nil && !b.fresh(b.openai.at, force) {
 		if v, err := b.src.OpenAI(ctx); err != nil {
+			b.openaiErr = err
 			b.log.Warn("openai usage", "err", err)
 		} else {
+			b.openaiErr = nil
 			b.openai = cached[usage.OpenAI]{v, b.opt.Now()}
+		}
+	}
+	if b.src.Additional != nil && !b.fresh(b.additional.at, force) {
+		if v, err := b.src.Additional(ctx); err != nil {
+			b.log.Warn("additional provider usage", "err", err)
+		} else {
+			b.additional = cached[[]usage.Provider]{v, b.opt.Now()}
 		}
 	}
 	for i, s := range b.src.Services {
@@ -188,7 +208,20 @@ func (b *Bot) fetchAll(ctx context.Context, force bool) {
 }
 
 func (b *Bot) snapshot() render.Snapshot {
-	s := render.Snapshot{ClaudeEnabled: b.src.Claude != nil, Claude: b.claude.val, OpenAI: b.openai.val}
+	s := render.Snapshot{
+		ClaudeEnabled:     b.src.Claude != nil,
+		Claude:            b.claude.val,
+		ClaudeErr:         b.claudeErr,
+		OpenAI:            b.openai.val,
+		OpenAIErr:         b.openaiErr,
+		OpenAIEnabled:     b.src.OpenAI != nil,
+		Thresholds:        b.opt.Thresholds,
+		MonthlyThresholds: b.opt.MonthlyThresholds,
+		Order:             b.opt.Order,
+	}
+	if b.additional.val != nil {
+		s.Providers = *b.additional.val
+	}
 	for i, src := range b.src.Services {
 		s.Services = append(s.Services, render.ServiceView{Name: src.Name, Svc: b.services[i].val})
 	}
@@ -203,21 +236,35 @@ func (b *Bot) targets() []alerts.Target {
 	var out []alerts.Target
 	add := func(key, label string, w *usage.Window) {
 		if w != nil {
-			out = append(out, alerts.Target{Key: key, Label: label, Percent: w.Percent, ResetsAt: w.ResetsAt})
+			t := alerts.Target{Key: key, Label: label, Percent: w.Percent, ResetsAt: w.ResetsAt}
+			if usage.IsMonthly(*w) && len(b.opt.MonthlyThresholds) > 0 {
+				t.Thresholds = b.opt.MonthlyThresholds
+			}
+			out = append(out, t)
 		}
 	}
 	if c := b.claude.val; c != nil {
-		add("claude_5h", "Claude 5h", c.Session)
-		add("claude_week", "Claude week", c.Week)
+		add("claude_5h", "Claude · 5h", c.Session)
+		add("claude_week", "Claude · weekly", c.Week)
 		for _, w := range c.Others {
 			if w.Key != "" {
-				add("claude_"+w.Key, "Claude "+w.Label, &w)
+				add("claude_"+w.Key, "Claude · "+w.Label, &w)
 			}
+		}
+		if x := c.Extra; x != nil && x.Enabled && x.Percent != nil {
+			add("claude_extra_cap", "Claude · monthly budget", &usage.Window{Label: "monthly budget", Percent: *x.Percent})
 		}
 	}
 	if o := b.openai.val; o != nil && o.Codex != nil {
-		add("codex_5h", "Codex 5h", o.Codex.Session)
-		add("codex_week", "Codex week", o.Codex.Week)
+		add("codex_5h", "Codex · 5h", o.Codex.Session)
+		add("codex_week", "Codex · weekly", o.Codex.Week)
+	}
+	if b.additional.val != nil {
+		for _, p := range *b.additional.val {
+			for _, w := range p.Windows {
+				add("codexbar_"+p.Key+"_"+w.Key, p.Name+" · "+w.Label, &w)
+			}
+		}
 	}
 	return out
 }
@@ -234,7 +281,7 @@ func (b *Bot) processAlerts(ctx context.Context) error {
 			b.alerts.Deleted(p.Key, id)
 		}
 		for _, n := range p.Notify {
-			id, err := b.tg.SendMessage(ctx, b.msg.ChatID, render.Alert(n, b.opt.Location), "", false)
+			id, err := b.tg.SendMessage(ctx, b.msg.ChatID, render.Alert(n, b.opt.Location), telegram.Keyboard(telegram.Button{Text: "✓ Dismiss", CallbackData: callbackDismiss}), false)
 			if err != nil {
 				errs = append(errs, err)
 				continue
@@ -271,6 +318,9 @@ func (b *Bot) publish(ctx context.Context, recreate bool) error {
 	err := b.tg.EditMessage(ctx, b.msg.ChatID, b.msg.MessageID, text, keyboard(buttonIdle))
 	switch {
 	case err == nil, telegram.IsNotModified(err):
+		if b.lastText == "" {
+			b.log.Info("status message synced", "message_id", b.msg.MessageID)
+		}
 		b.lastText = text
 		return nil
 	case telegram.IsGone(err):
@@ -366,6 +416,10 @@ func (b *Bot) handleCallback(ctx context.Context, q *telegram.CallbackQuery) {
 			b.log.Debug("answer callback", "err", err)
 		}
 	}
+	if q.Data == callbackDismiss {
+		ack(b.dismiss(ctx, q.Message))
+		return
+	}
 	if q.Data != callbackRefresh && q.Data != callbackRefreshLegacy {
 		ack("Unknown action")
 		return
@@ -401,4 +455,30 @@ func (b *Bot) handleCallback(ctx context.Context, q *telegram.CallbackQuery) {
 	if err := b.tg.EditMarkup(ctx, chat, msg, keyboard(buttonIdle)); err != nil && !telegram.IsNotModified(err) {
 		b.log.Debug("restore button", "err", err)
 	}
+}
+
+// dismiss removes one tracked warning while retaining its delivered threshold.
+func (b *Bot) dismiss(ctx context.Context, msg *telegram.Message) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if msg == nil || b.msg.ChatID == 0 || msg.Chat.ID != b.msg.ChatID || msg.ID == b.msg.MessageID {
+		return "Alert unavailable"
+	}
+	for _, window := range b.alerts.Windows {
+		for key, id := range window.MessageIDs {
+			if id != msg.ID {
+				continue
+			}
+			if err := b.tg.DeleteMessage(ctx, msg.Chat.ID, id); err != nil && !telegram.IsGone(err) {
+				b.log.Warn("dismiss alert", "err", err)
+				return "Could not delete the alert"
+			}
+			delete(window.MessageIDs, key)
+			if err := state.SaveJSON(b.opt.AlertPath, &b.alerts); err != nil {
+				b.log.Warn("save dismissed alert", "err", err)
+			}
+			return ""
+		}
+	}
+	return "Alert already dismissed"
 }
