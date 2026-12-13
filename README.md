@@ -40,7 +40,7 @@ An inline **↻ Refresh** button refreshes everything on demand.
 - **Codex** 5-hour and weekly limits through [CodexBar](https://codexbar.app), and **OpenAI API spend** for today through the organization costs API. Each part is optional and independent.
 - **Additional providers** enabled in CodexBar appear automatically when CodexBar is installed. The bot shows any quota windows they report.
 - **Threshold alerts** (85% and 95% by default) appear in the status and as separate Telegram messages. Tap **Dismiss** to delete a warning. Warnings are also retracted when the quota resets.
-- **Public status** of Anthropic and OpenAI; components and incidents are listed only when something is wrong.
+- **Public status** of Anthropic, OpenAI and Kimi (Moonshot AI); components and incidents are listed only when something is wrong.
 - **One static binary**, no dependencies, no runtime other than the tools it reads from. A failing source keeps its last good value instead of blanking the message.
 - **Safe by default**: the bot token is never logged, only the owner's chat can press the button, state files are private (`0600`), the `.env` file is parsed, not executed.
 - **`doctor`** command to see which source works without sending anything.
@@ -104,7 +104,7 @@ Coming from the shell version? See [docs/migration.md](docs/migration.md) — yo
 | Claude Code | session, weekly and per-model limits | the `claude` CLI, or its OAuth credentials file |
 | Codex (ChatGPT) | 5-hour and weekly limits | the [CodexBar](https://codexbar.app) CLI |
 | OpenAI API | today's spend, by model | `OPENAI_ADMIN_KEY` |
-| Anthropic / OpenAI status | overall health, degraded components, incidents | nothing |
+| Anthropic / OpenAI / Kimi status | overall health, degraded components, incidents | nothing |
 
 Other providers (Kimi, Gemini, …) are not supported yet. Adding one is a small package; see [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/architecture.md](docs/architecture.md), or open a feature request with a link to where the provider exposes its usage.
 

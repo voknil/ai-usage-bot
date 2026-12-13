@@ -122,6 +122,7 @@ func sources(cfg *config.Config) bot.Sources {
 	for _, p := range []struct{ name, url string }{
 		{"Anthropic", statuspage.AnthropicURL},
 		{"OpenAI", statuspage.OpenAIURL},
+		{"Kimi", statuspage.MoonshotURL},
 	} {
 		c := statuspage.New(p.name, p.url)
 		src.Services = append(src.Services, bot.ServiceSource{Name: p.name, Fetch: c.Fetch})

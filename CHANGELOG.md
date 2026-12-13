@@ -10,6 +10,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - `MONTHLY_ALERT_THRESHOLDS` setting for separate warning levels on monthly pools and budgets.
 - `PROVIDER_ORDER` setting to order providers in both the preview and the sections (e.g. `kimi,codex,claude`); providers in a warning still float to the top of the preview.
 - Extra quota pools reported by CodexBar (`extraRateWindows` and `details`), such as Kimi's monthly Total usage (shown as `monthly`).
+- Moonshot AI (Kimi) public status page (`status.moonshot.cn`) alongside Anthropic and OpenAI.
 - `PROVIDERS` setting to choose providers explicitly instead of detecting them.
 - `doctor` command: reads every source and prints a preview without sending anything.
 - Tests for parsers, rendering, alert logic and the whole Telegram flow against a fake Bot API.
