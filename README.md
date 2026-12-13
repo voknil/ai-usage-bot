@@ -30,7 +30,7 @@ API billing today: $2.19 (gpt-5 $2.15, gpt-5-mini $0.03)
 ✅ Updated: 08:16 (0m ago)
 ```
 
-An inline **↻ Refresh** button refreshes everything on demand.
+An inline **↻ Refresh** button refreshes everything on demand. When Claude Code is logged out, a **🔑 Sign in to Claude** button appears too: tap it, open the OAuth link the bot sends (from any device), and send the confirmation code back in the chat. The bot deletes the code message, passes the code to `claude auth login` and refreshes. `/cancel` aborts a pending sign-in.
 
 ## Features
 
@@ -117,7 +117,7 @@ Other providers (Kimi, Gemini, …) are not supported yet. Adding one is a small
 | `ai-usage-bot doctor` | Read every source, print the result and a preview. Sends nothing. |
 | `ai-usage-bot version` | Print the version. |
 
-In the chat: `/start` (re)creates the status message, `/status` does the same.
+In the chat: `/start` (re)creates the status message, `/status` does the same, `/cancel` aborts a pending Claude sign-in.
 
 ## Configuration
 

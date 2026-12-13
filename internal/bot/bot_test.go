@@ -364,7 +364,7 @@ func TestCallbackAuthorisationAndForcedRefresh(t *testing.T) {
 	if h.fetches != 2 {
 		t.Fatalf("a button press must force a fetch, fetches=%d", h.fetches)
 	}
-	if h.fake.markup[statusID] != keyboard(buttonIdle) {
+	if h.fake.markup[statusID] != h.bot.keyboard(buttonIdle) {
 		t.Errorf("button not restored: %s", h.fake.markup[statusID])
 	}
 

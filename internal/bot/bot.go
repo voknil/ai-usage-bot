@@ -25,6 +25,7 @@ const (
 	callbackDismiss       = "dismiss_alert"
 	callbackRefresh       = "refresh"
 	callbackRefreshLegacy = "refresh_claude_usage"
+	callbackLogin         = "login_claude"
 
 	buttonIdle    = "↻ Refresh"
 	buttonBusy    = "⏳ Refreshing…"
@@ -77,10 +78,11 @@ type cached[T any] struct {
 
 // Bot is the running service.
 type Bot struct {
-	tg  *telegram.Client
-	src Sources
-	opt Options
-	log *slog.Logger
+	tg            *telegram.Client
+	src           Sources
+	opt           Options
+	log           *slog.Logger
+	startLoginCmd func(context.Context, func(string)) (*loginProcess, error)
 
 	mu         sync.Mutex // serialises refreshes and guards everything below
 	claude     cached[usage.Claude]
@@ -92,6 +94,7 @@ type Bot struct {
 	msg        message
 	alerts     alerts.Store
 	lastText   string
+	login      *loginSession
 }
 
 // New loads persisted state and returns a Bot.
@@ -102,7 +105,14 @@ func New(tg *telegram.Client, src Sources, opt Options, log *slog.Logger) (*Bot,
 	if opt.Location == nil {
 		opt.Location = time.Local
 	}
-	b := &Bot{tg: tg, src: src, opt: opt, log: log, services: make([]cached[usage.Service], len(src.Services))}
+	b := &Bot{
+		tg:            tg,
+		src:           src,
+		opt:           opt,
+		log:           log,
+		startLoginCmd: startClaudeLogin,
+		services:      make([]cached[usage.Service], len(src.Services)),
+	}
 	if err := state.LoadJSON(opt.MessagePath, &b.msg); err != nil {
 		return nil, err
 	}
@@ -117,6 +127,7 @@ func New(tg *telegram.Client, src Sources, opt Options, log *slog.Logger) (*Bot,
 
 // Run refreshes on a schedule and serves button presses until ctx ends.
 func (b *Bot) Run(ctx context.Context) error {
+	defer b.cancelLogin()
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -297,10 +308,6 @@ func (b *Bot) processAlerts(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func keyboard(label string) string {
-	return telegram.Keyboard(telegram.Button{Text: label, CallbackData: callbackRefresh})
-}
-
 // publish updates the status message, creating it when missing. With recreate
 // set, any existing message is replaced.
 func (b *Bot) publish(ctx context.Context, recreate bool) error {
@@ -317,7 +324,7 @@ func (b *Bot) publish(ctx context.Context, recreate bool) error {
 	if text == b.lastText {
 		return nil
 	}
-	err := b.tg.EditMessage(ctx, b.msg.ChatID, b.msg.MessageID, text, keyboard(buttonIdle))
+	err := b.tg.EditMessage(ctx, b.msg.ChatID, b.msg.MessageID, text, b.keyboardLocked(buttonIdle))
 	switch {
 	case err == nil, telegram.IsNotModified(err):
 		if b.lastText == "" {
@@ -334,7 +341,7 @@ func (b *Bot) publish(ctx context.Context, recreate bool) error {
 }
 
 func (b *Bot) create(ctx context.Context, text string) error {
-	id, err := b.tg.SendMessage(ctx, b.msg.ChatID, text, keyboard(buttonIdle), true)
+	id, err := b.tg.SendMessage(ctx, b.msg.ChatID, text, b.keyboardLocked(buttonIdle), true)
 	if err != nil {
 		return fmt.Errorf("send status message: %w", err)
 	}
@@ -391,17 +398,29 @@ func (b *Bot) owner() int64 {
 }
 
 func (b *Bot) handleMessage(ctx context.Context, m *telegram.Message) {
+	if m.Chat.Type != "private" {
+		return
+	}
+	if owner := b.owner(); owner != 0 && owner != m.Chat.ID {
+		b.log.Warn("ignoring message from another chat", "chat_id", m.Chat.ID)
+		return
+	}
+	if b.handleLoginCode(ctx, m) {
+		return
+	}
 	cmd, _, _ := strings.Cut(strings.TrimSpace(m.Text), " ")
 	cmd, _, _ = strings.Cut(cmd, "@")
-	if m.Chat.Type != "private" || (cmd != "/start" && cmd != "/status") {
+	if cmd == "/cancel" {
+		if b.cancelLogin() {
+			_, _ = b.tg.SendMessage(ctx, m.Chat.ID, "Sign-in cancelled.", "", true)
+		}
+		return
+	}
+	if cmd != "/start" && cmd != "/status" {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.msg.ChatID != 0 && b.msg.ChatID != m.Chat.ID {
-		b.log.Warn("ignoring command from another chat", "chat_id", m.Chat.ID)
-		return
-	}
 	if b.msg.ChatID == 0 {
 		b.log.Info("adopting chat", "chat_id", m.Chat.ID)
 		b.msg = message{ChatID: m.Chat.ID}
@@ -422,7 +441,7 @@ func (b *Bot) handleCallback(ctx context.Context, q *telegram.CallbackQuery) {
 		ack(b.dismiss(ctx, q.Message))
 		return
 	}
-	if q.Data != callbackRefresh && q.Data != callbackRefreshLegacy {
+	if q.Data != callbackRefresh && q.Data != callbackRefreshLegacy && q.Data != callbackLogin {
 		ack("Unknown action")
 		return
 	}
@@ -431,10 +450,15 @@ func (b *Bot) handleCallback(ctx context.Context, q *telegram.CallbackQuery) {
 		ack("Not allowed here")
 		return
 	}
+	if q.Data == callbackLogin {
+		ack("")
+		b.startLogin(ctx, q.Message.Chat.ID)
+		return
+	}
 	// Stop the spinner right away; the button itself shows progress.
 	ack("")
 	chat, msg := q.Message.Chat.ID, q.Message.ID
-	if err := b.tg.EditMarkup(ctx, chat, msg, keyboard(buttonBusy)); err != nil && !telegram.IsNotModified(err) {
+	if err := b.tg.EditMarkup(ctx, chat, msg, b.keyboard(buttonBusy)); err != nil && !telegram.IsNotModified(err) {
 		if telegram.IsGone(err) {
 			b.mu.Lock()
 			if b.msg.MessageID == msg {
@@ -447,14 +471,14 @@ func (b *Bot) handleCallback(ctx context.Context, q *telegram.CallbackQuery) {
 	}
 	if err := b.Refresh(ctx, true); err != nil {
 		b.log.Error("manual refresh", "err", err)
-		if err := b.tg.EditMarkup(ctx, chat, msg, keyboard(buttonFailed)); err != nil && !telegram.IsNotModified(err) {
+		if err := b.tg.EditMarkup(ctx, chat, msg, b.keyboard(buttonFailed)); err != nil && !telegram.IsNotModified(err) {
 			b.log.Debug("set failed button", "err", err)
 		}
 		return
 	}
 	// The edit in Refresh restores the idle button only when the text changed;
 	// make sure the button is idle regardless.
-	if err := b.tg.EditMarkup(ctx, chat, msg, keyboard(buttonIdle)); err != nil && !telegram.IsNotModified(err) {
+	if err := b.tg.EditMarkup(ctx, chat, msg, b.keyboard(buttonIdle)); err != nil && !telegram.IsNotModified(err) {
 		b.log.Debug("restore button", "err", err)
 	}
 }
