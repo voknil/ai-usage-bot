@@ -135,6 +135,7 @@ Settings come from the environment and an optional `.env` file (`BOT_ENV` points
 | `CLAUDE_CREDENTIALS_FILE` | `~/.claude/.credentials.json` | Where the OAuth token is read from, if present |
 | `CODEXBAR_BIN` | *(from `PATH`)* | The `codexbar` executable; without it the Codex lines are skipped |
 | `OPENAI_ADMIN_KEY` | *(empty)* | Enables API spend. Needs an **Admin** key with only `api.usage.read` |
+| `BOT_ENV` | `.env` | Path to the dotenv file. Alias: `CLAUDE_STATUS_BOT_ENV` |
 | `LOG_LEVEL` / `LOG_FORMAT` | `info` / `text` | `debug…error`; `text` or `json` |
 
 ## How it works
