@@ -23,9 +23,10 @@ mitigation plan within **14 days** for confirmed issues.
 
 ## Scope
 
-In scope: handling of secrets (bot token, admin key, credentials file), which
-chats the bot talks to, parsing of external input (CLI output, API responses),
-and the files the bot writes.
+In scope: handling of secrets (bot token, admin key, credentials file, OAuth
+codes and API keys pasted during in-chat sign-in), which chats the bot talks
+to, parsing of external input (CLI output, API responses), and the files the
+bot writes.
 
 Out of scope: vulnerabilities in Telegram, Claude Code, CodexBar or the
 providers' APIs themselves.

@@ -1,5 +1,5 @@
-// Package statuspage reads public Atlassian Statuspage summaries, which both
-// Anthropic and OpenAI publish.
+// Package statuspage reads public Atlassian Statuspage summaries, which
+// Anthropic, OpenAI and Moonshot AI (Kimi) publish.
 package statuspage
 
 import (
@@ -18,6 +18,7 @@ import (
 const (
 	AnthropicURL = "https://status.anthropic.com/api/v2/summary.json"
 	OpenAIURL    = "https://status.openai.com/api/v2/summary.json"
+	MoonshotURL  = "https://status.moonshot.cn/api/v2/summary.json"
 )
 
 // Client fetches one status page.

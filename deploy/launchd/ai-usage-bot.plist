@@ -16,7 +16,12 @@
   <key>WorkingDirectory</key>
   <string>INSTALL_DIR</string>
 
-  <!-- launchd starts jobs with a minimal PATH; the bot must find `claude` and `codexbar`. -->
+  <!-- launchd starts jobs with a minimal PATH; the bot must find `claude` and `codexbar`.
+       Other settings are usually kept in INSTALL_DIR/.env (see .env.example):
+         CLAUDE_KEYCHAIN=true           read Claude Code's OAuth token from the macOS login keychain
+         PROVIDER_ORDER=kimi,codex,claude  order providers in preview and sections
+         ALERT_THRESHOLDS=85,95         warning percentages
+         MONTHLY_ALERT_THRESHOLDS=70,90 warning percentages for monthly pools -->
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>

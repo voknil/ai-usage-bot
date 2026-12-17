@@ -34,13 +34,14 @@ func TestOverrides(t *testing.T) {
 		"OPENAI_ADMIN_KEY":        " sk-admin ",
 		"LOG_FORMAT":              "json",
 		"CLAUDE_CREDENTIALS_FILE": "/c.json",
+		"CLAUDE_KEYCHAIN":         "true",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.ChatID != 95040544 || c.RefreshInterval != 30*time.Second || c.CacheTTL != 2*time.Minute ||
 		len(c.Thresholds) != 3 || c.Thresholds[2] != 99.5 || c.StateDir != "/var/lib/bot" ||
-		c.OpenAIAdminKey != "sk-admin" || c.LogFormat != "json" || c.CredentialsFile != "/c.json" {
+		c.OpenAIAdminKey != "sk-admin" || c.LogFormat != "json" || c.CredentialsFile != "/c.json" || !c.ClaudeKeychain {
 		t.Errorf("unexpected: %+v", c)
 	}
 }
@@ -57,6 +58,7 @@ func TestErrors(t *testing.T) {
 		"bad threshold":  {"ALERT_THRESHOLDS": "85,high"},
 		"threshold zero": {"ALERT_THRESHOLDS": "0"},
 		"threshold 101":  {"ALERT_THRESHOLDS": "101"},
+		"bad keychain":   {"CLAUDE_KEYCHAIN": "maybe"},
 	}
 	for name, extra := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -156,5 +158,45 @@ func TestProviders(t *testing.T) {
 	base["PROVIDERS"] = "claude,kimi"
 	if _, err := FromLookup(lookup(base)); err == nil {
 		t.Error("an unknown provider must be rejected")
+	}
+}
+
+func TestProviderOrder(t *testing.T) {
+	base := map[string]string{"TELEGRAM_BOT_TOKEN": "1:abc"}
+	c, _ := FromLookup(lookup(base))
+	if len(c.Order) != 0 {
+		t.Errorf("no order by default: %+v", c.Order)
+	}
+
+	base["PROVIDER_ORDER"] = " Kimi, CODEX ,claude"
+	c, err := FromLookup(lookup(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Order) != 3 || c.Order[0] != "kimi" || c.Order[1] != "codex" || c.Order[2] != "claude" {
+		t.Errorf("order not parsed: %+v", c.Order)
+	}
+}
+
+func TestMonthlyThresholds(t *testing.T) {
+	base := map[string]string{"TELEGRAM_BOT_TOKEN": "1:abc"}
+	c, err := FromLookup(lookup(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.MonthlyThresholds) != 2 || c.MonthlyThresholds[0] != 85 {
+		t.Errorf("monthly thresholds default to ALERT_THRESHOLDS: %+v", c.MonthlyThresholds)
+	}
+
+	base["MONTHLY_ALERT_THRESHOLDS"] = "70,90"
+	c, err = FromLookup(lookup(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.MonthlyThresholds) != 2 || c.MonthlyThresholds[0] != 70 || c.MonthlyThresholds[1] != 90 {
+		t.Errorf("monthly thresholds not parsed: %+v", c.MonthlyThresholds)
+	}
+	if c.Thresholds[0] != 85 {
+		t.Errorf("default thresholds must stay unchanged: %+v", c.Thresholds)
 	}
 }

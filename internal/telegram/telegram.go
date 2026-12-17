@@ -69,7 +69,12 @@ type Button struct {
 
 // Keyboard builds a single-row inline keyboard marker.
 func Keyboard(b ...Button) string {
-	data, _ := json.Marshal(map[string]any{"inline_keyboard": [][]Button{b}})
+	return KeyboardRows(b)
+}
+
+// KeyboardRows builds an inline keyboard with one slice of buttons per row.
+func KeyboardRows(rows ...[]Button) string {
+	data, _ := json.Marshal(map[string]any{"inline_keyboard": rows})
 	return string(data)
 }
 

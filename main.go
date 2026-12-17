@@ -78,20 +78,23 @@ func main() {
 func execute(ctx context.Context, cmd string, cfg *config.Config, log *slog.Logger) error {
 	src := sources(cfg)
 	if cmd == "doctor" {
-		return doctor(ctx, src)
+		return doctor(ctx, src, cfg)
 	}
 
 	if src.Claude == nil && src.OpenAI == nil {
 		log.Warn("no usage providers found: only service status will be shown; run `ai-usage-bot doctor`")
 	}
 	b, err := bot.New(telegram.New(cfg.TelegramToken), src, bot.Options{
-		ChatID:          cfg.ChatID,
-		RefreshInterval: cfg.RefreshInterval,
-		CacheTTL:        cfg.CacheTTL,
-		Thresholds:      cfg.Thresholds,
-		MessagePath:     cfg.MessageStatePath(),
-		AlertPath:       cfg.AlertStatePath(),
-		OffsetPath:      cfg.OffsetPath(),
+		ChatID:            cfg.ChatID,
+		RefreshInterval:   cfg.RefreshInterval,
+		CacheTTL:          cfg.CacheTTL,
+		Thresholds:        cfg.Thresholds,
+		MonthlyThresholds: cfg.MonthlyThresholds,
+		Order:             cfg.Order,
+		ClaudeAccount:     claude.New(cfg.ClaudeBin, cfg.CredentialsFile).Account(),
+		MessagePath:       cfg.MessageStatePath(),
+		AlertPath:         cfg.AlertStatePath(),
+		OffsetPath:        cfg.OffsetPath(),
 	}, log)
 	if err != nil {
 		return err
@@ -107,15 +110,20 @@ func execute(ctx context.Context, cmd string, cfg *config.Config, log *slog.Logg
 // default — detected as installed. Status pages need nothing and are always on.
 func sources(cfg *config.Config) bot.Sources {
 	var src bot.Sources
-	if cl := claude.New(cfg.ClaudeBin, cfg.CredentialsFile); cfg.Enabled("claude", cl.Available()) {
+	cl := claude.New(cfg.ClaudeBin, cfg.CredentialsFile)
+	cl.Keychain = cfg.ClaudeKeychain
+	if cfg.Enabled("claude", cl.Available()) {
 		src.Claude = cl.Fetch
 	}
-	if oa := openai.New(cfg.CodexBarBin, cfg.OpenAIAdminKey); cfg.Enabled("openai", oa.Configured()) {
+	oa := openai.New(cfg.CodexBarBin, cfg.OpenAIAdminKey)
+	src.Additional = oa.AdditionalUsage
+	if cfg.Enabled("openai", oa.Configured()) {
 		src.OpenAI = oa.Fetch
 	}
 	for _, p := range []struct{ name, url string }{
 		{"Anthropic", statuspage.AnthropicURL},
 		{"OpenAI", statuspage.OpenAIURL},
+		{"Kimi", statuspage.MoonshotURL},
 	} {
 		c := statuspage.New(p.name, p.url)
 		src.Services = append(src.Services, bot.ServiceSource{Name: p.name, Fetch: c.Fetch})
@@ -125,8 +133,15 @@ func sources(cfg *config.Config) bot.Sources {
 
 // doctor reads every source once and prints the outcome plus the message that
 // would be sent. It never talks to Telegram.
-func doctor(ctx context.Context, src bot.Sources) error {
-	var snap render.Snapshot
+func doctor(ctx context.Context, src bot.Sources, cfg *config.Config) error {
+	snap := render.Snapshot{Thresholds: cfg.Thresholds, MonthlyThresholds: cfg.MonthlyThresholds, Order: cfg.Order, OpenAIEnabled: src.OpenAI != nil}
+	if src.Additional != nil {
+		if providers, err := src.Additional(ctx); err == nil {
+			snap.Providers = *providers
+		} else {
+			fmt.Println("✗ provider discovery:", err)
+		}
+	}
 	failures := 0
 	report := func(name string, err error) {
 		if err != nil {
@@ -138,12 +153,15 @@ func doctor(ctx context.Context, src bot.Sources) error {
 	}
 
 	snap.ClaudeEnabled = src.Claude != nil
+	snap.ClaudeAccount = claude.New(cfg.ClaudeBin, cfg.CredentialsFile).Account()
 	if src.Claude != nil {
 		v, err := src.Claude(ctx)
 		report("claude", err)
 		if err == nil {
 			snap.Claude = v
 			fmt.Printf("  source: %s\n", v.Source)
+		} else {
+			snap.ClaudeErr = err
 		}
 	} else {
 		fmt.Println("- claude       not found (no `claude` on PATH, no credentials file); skipped")
@@ -153,6 +171,8 @@ func doctor(ctx context.Context, src bot.Sources) error {
 		report("openai", err)
 		if err == nil {
 			snap.OpenAI = v
+		} else {
+			snap.OpenAIErr = err
 		}
 	} else {
 		fmt.Println("- openai       not configured (no codexbar on PATH, no OPENAI_ADMIN_KEY); skipped")

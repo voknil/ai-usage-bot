@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/voknil/ai-usage-bot/internal/claude"
 	"github.com/voknil/ai-usage-bot/internal/telegram"
 	"github.com/voknil/ai-usage-bot/internal/usage"
 )
@@ -187,6 +188,10 @@ func newHarness(t *testing.T, chatID int64) *harness {
 		t.Fatal(err)
 	}
 	h.bot = b
+	t.Cleanup(func() {
+		b.cancelLogin()
+		b.bg.Wait()
+	})
 	return h
 }
 
@@ -220,7 +225,7 @@ func TestCreateThenEditOnlyOnChange(t *testing.T) {
 	if h.fetches != 2 || h.fake.count("editMessageText") != 1 {
 		t.Fatalf("third refresh: fetches=%d calls=%v", h.fetches, h.fake.calls)
 	}
-	if got := h.fake.texts(); len(got) != 1 || !strings.HasPrefix(got[0], "5h: 25% used") {
+	if got := h.fake.texts(); len(got) != 1 || !strings.HasPrefix(got[0], "🟢 Claude · 5h 25%") {
 		t.Fatalf("message text: %q", got)
 	}
 }
@@ -254,7 +259,7 @@ func TestSourceFailureKeepsPreviousValue(t *testing.T) {
 	h.failing = true
 	h.now = h.now.Add(10 * time.Minute)
 	must(t, h.bot.Refresh(ctx, false)) // must not error or blank the message
-	if got := h.fake.texts(); len(got) != 1 || !strings.Contains(got[0], "5h: 20% used") {
+	if got := h.fake.texts(); len(got) != 1 || !strings.Contains(got[0], "🟢 Claude · 5h 20%") {
 		t.Fatalf("old data should remain: %q", got)
 	}
 }
@@ -273,7 +278,7 @@ func TestThresholdAlertsAndRetraction(t *testing.T) {
 	}
 	alertFound := false
 	for _, txt := range h.fake.texts() {
-		if strings.HasPrefix(txt, "⚠️ Claude 5h: 85% used") {
+		if strings.HasPrefix(txt, "⚠️ Claude · 5h · 90% used") {
 			alertFound = true
 		}
 	}
@@ -304,6 +309,39 @@ func TestThresholdAlertsAndRetraction(t *testing.T) {
 	}
 }
 
+func TestLoggedOutClaudeShowsReason(t *testing.T) {
+	h := newHarness(t, 1)
+	h.bot.src.Claude = func(context.Context) (*usage.Claude, error) { return nil, claude.ErrNoToken }
+	must(t, h.bot.Refresh(context.Background(), false))
+	for _, txt := range h.fake.texts() {
+		if strings.Contains(txt, "No OAuth token — run `claude auth login`") {
+			return
+		}
+	}
+	t.Fatalf("logged-out reason missing: %q", h.fake.texts())
+}
+
+func TestMonthlyProviderAlertsUseMonthlyThresholds(t *testing.T) {
+	h := newHarness(t, 1)
+	h.bot.opt.MonthlyThresholds = []float64{70, 90}
+	h.bot.src.Additional = func(context.Context) (*[]usage.Provider, error) {
+		return &[]usage.Provider{{Key: "kimi", Name: "Kimi Code", CapturedAt: h.now, Windows: []usage.Window{
+			{Key: "1", Label: "5h", Percent: 75},
+			{Key: "x0", Label: "monthly", Percent: 75},
+		}}}, nil
+	}
+	must(t, h.bot.Refresh(context.Background(), false))
+	if got := h.fake.count("sendMessage"); got != 2 { // status + one monthly alert
+		t.Fatalf("expected one monthly alert, calls=%v", h.fake.calls)
+	}
+	joined := strings.Join(h.fake.texts(), "\n")
+	for _, want := range []string{"Kimi Code · monthly · 75% used", "🟢 5h · 75%", "⚠️ monthly · 75%"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in\n%s", want, joined)
+		}
+	}
+}
+
 func TestCallbackAuthorisationAndForcedRefresh(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t, 1)
@@ -330,7 +368,7 @@ func TestCallbackAuthorisationAndForcedRefresh(t *testing.T) {
 	if h.fetches != 2 {
 		t.Fatalf("a button press must force a fetch, fetches=%d", h.fetches)
 	}
-	if h.fake.markup[statusID] != keyboard(buttonIdle) {
+	if h.fake.markup[statusID] != h.bot.keyboard(buttonIdle) {
 		t.Errorf("button not restored: %s", h.fake.markup[statusID])
 	}
 
@@ -569,8 +607,8 @@ func TestCallbackOnGoneMessageAndFailedRefresh(t *testing.T) {
 	h.fake.mu.Lock()
 	got := h.fake.markup[102]
 	h.fake.mu.Unlock()
-	if got != keyboard(buttonFailed) {
-		t.Fatalf("button after failed refresh = %s, want %s", got, keyboard(buttonFailed))
+	if got != h.bot.keyboard(buttonFailed) {
+		t.Fatalf("button after failed refresh = %s, want %s", got, h.bot.keyboard(buttonFailed))
 	}
 }
 
@@ -596,4 +634,24 @@ func readFileQuiet(path string) []byte {
 		return nil
 	}
 	return data
+}
+
+func TestDismissAlertKeepsThresholdDelivered(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, 1)
+	must(t, h.bot.Refresh(ctx, false))
+	h.claude.Session.Percent = 90
+	must(t, h.bot.Refresh(ctx, true))
+	id := h.bot.alerts.Windows["claude_5h"].MessageIDs["85"]
+	if !strings.Contains(h.fake.markup[id], callbackDismiss) {
+		t.Fatal("warning is missing the dismissal button")
+	}
+	h.bot.handle(ctx, telegram.Update{CallbackQuery: &telegram.CallbackQuery{
+		ID: "dismiss", Data: callbackDismiss,
+		Message: &telegram.Message{ID: id, Chat: telegram.Chat{ID: 1, Type: "private"}},
+	}})
+	must(t, h.bot.Refresh(ctx, true))
+	if h.fake.count("sendMessage") != 2 || len(h.fake.texts()) != 1 {
+		t.Fatalf("dismissed warning should stay deleted: %v", h.fake.calls)
+	}
 }
