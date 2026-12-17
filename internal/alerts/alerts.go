@@ -54,7 +54,8 @@ type Plan struct {
 }
 
 // Evaluate updates the store with the latest readings and returns what to do.
-// Windows with no reading are left alone.
+// Windows with no reading are left alone. Sent message IDs stay in MessageIDs
+// until Deleted confirms they were removed, so a failed deletion is retried.
 func (s *Store) Evaluate(targets []Target, thresholds []float64) []Plan {
 	if s.Windows == nil {
 		s.Windows = map[string]*WindowState{}
@@ -71,12 +72,13 @@ func (s *Store) Evaluate(targets []Target, thresholds []float64) []Plan {
 		}
 		p := Plan{Key: t.Key}
 		if st.LastPct >= 0 && t.Percent < st.LastPct-resetDrop {
+			st.Notified = nil
+		}
+		if len(st.MessageIDs) > 0 && len(st.Notified) == 0 {
 			for _, id := range st.MessageIDs {
 				p.Delete = append(p.Delete, id)
 			}
 			sort.Slice(p.Delete, func(i, j int) bool { return p.Delete[i] < p.Delete[j] })
-			st.Notified = nil
-			st.MessageIDs = map[string]int64{}
 		}
 		for _, th := range thresholds {
 			if t.Percent >= th && !contains(st.Notified, th) {
@@ -94,6 +96,19 @@ func (s *Store) Evaluate(targets []Target, thresholds []float64) []Plan {
 		}
 	}
 	return plans
+}
+
+// Deleted records that an alert message was removed (or was already gone).
+func (s *Store) Deleted(key string, messageID int64) {
+	st := s.Windows[key]
+	if st == nil {
+		return
+	}
+	for th, id := range st.MessageIDs {
+		if id == messageID {
+			delete(st.MessageIDs, th)
+		}
+	}
 }
 
 // Sent records that the alert for threshold went out as messageID.

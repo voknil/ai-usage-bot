@@ -52,13 +52,42 @@ func TestResetDeletesAlertsAndRearms(t *testing.T) {
 	if len(plans) != 1 || !reflect.DeepEqual(plans[0].Delete, []int64{101, 102}) {
 		t.Fatalf("reset must delete both alerts: %+v", plans)
 	}
-	if st := s.Windows["claude_5h"]; len(st.Notified) != 0 || len(st.MessageIDs) != 0 {
-		t.Errorf("state not cleared: %+v", st)
+	if st := s.Windows["claude_5h"]; len(st.Notified) != 0 {
+		t.Errorf("notified not cleared: %+v", st)
+	}
+	// IDs stay until the caller confirms each deletion.
+	s.Deleted("claude_5h", 101)
+	if st := s.Windows["claude_5h"]; len(st.MessageIDs) != 1 {
+		t.Errorf("unconfirmed deletion must stay pending: %+v", st)
+	}
+	s.Deleted("claude_5h", 102)
+	if st := s.Windows["claude_5h"]; len(st.MessageIDs) != 0 {
+		t.Errorf("state not cleared after deletions: %+v", st)
 	}
 	// Usage climbing again re-arms the alert.
 	plans = s.Evaluate(target(90), th)
 	if len(plans) != 1 || plans[0].Notify[0].Threshold != 85 {
 		t.Fatalf("must re-arm after reset: %+v", plans)
+	}
+}
+
+func TestUnconfirmedDeletionIsRetried(t *testing.T) {
+	var s Store
+	s.Evaluate(target(96), th)
+	s.Sent("claude_5h", 85, 101)
+	s.Sent("claude_5h", 95, 102)
+
+	if plans := s.Evaluate(target(2), th); len(plans) != 1 || !reflect.DeepEqual(plans[0].Delete, []int64{101, 102}) {
+		t.Fatalf("reset: %+v", plans)
+	}
+	// Without Deleted, the next poll still asks for the remaining deletions.
+	s.Deleted("claude_5h", 102)
+	if plans := s.Evaluate(target(3), th); len(plans) != 1 || !reflect.DeepEqual(plans[0].Delete, []int64{101}) {
+		t.Fatalf("retry: %+v", plans)
+	}
+	s.Deleted("claude_5h", 101)
+	if plans := s.Evaluate(target(4), th); len(plans) != 0 {
+		t.Fatalf("nothing left to delete: %+v", plans)
 	}
 }
 
