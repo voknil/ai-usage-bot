@@ -25,12 +25,15 @@ type fakeTelegram struct {
 	t  *testing.T
 	mu sync.Mutex
 
-	nextID   int64
-	messages map[int64]string // id -> text
-	markup   map[int64]string
-	calls    []string
-	answers  []string
-	updates  []telegram.Update
+	nextID      int64
+	messages    map[int64]string // id -> text
+	markup      map[int64]string
+	calls       []string
+	answers     []string
+	updates     []telegram.Update
+	failDeletes bool
+	failSends   bool
+	failEdits   bool
 }
 
 func newFake(t *testing.T) (*fakeTelegram, *telegram.Client) {
@@ -62,11 +65,19 @@ func (f *fakeTelegram) serve(w http.ResponseWriter, r *http.Request) {
 
 	switch method {
 	case "sendMessage":
+		if f.failSends {
+			fail("Bad Request: simulated send failure")
+			return
+		}
 		f.nextID++
 		f.messages[f.nextID] = form.Get("text")
 		f.markup[f.nextID] = form.Get("reply_markup")
 		ok(map[string]any{"message_id": f.nextID, "chat": map[string]any{"id": 1}})
 	case "editMessageText":
+		if f.failEdits {
+			fail("Bad Request: simulated edit failure")
+			return
+		}
 		old, exists := f.messages[id]
 		switch {
 		case !exists:
@@ -85,6 +96,10 @@ func (f *fakeTelegram) serve(w http.ResponseWriter, r *http.Request) {
 		f.markup[id] = form.Get("reply_markup")
 		ok(true)
 	case "deleteMessage":
+		if f.failDeletes {
+			fail("Bad Request: simulated delete failure")
+			return
+		}
 		if _, exists := f.messages[id]; !exists {
 			fail("Bad Request: message to delete not found")
 			return
@@ -392,6 +407,170 @@ func TestRunProcessesUpdatesAndStops(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(readFile(t, filepath.Join(h.dir, "offset")))); got != "42" {
 		t.Errorf("offset = %q, want 42", got)
+	}
+}
+
+func TestFailedAlertDeletionIsRetried(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, 1)
+	must(t, h.bot.Refresh(ctx, false))
+
+	h.now = h.now.Add(5 * time.Minute)
+	h.claude.CapturedAt = h.now
+	h.claude.Session.Percent = 90
+	must(t, h.bot.Refresh(ctx, false))
+	alertID := int64(102)
+
+	h.now = h.now.Add(5 * time.Minute)
+	h.claude.CapturedAt = h.now
+	h.claude.Session.Percent = 2
+	h.fake.mu.Lock()
+	h.fake.failDeletes = true
+	h.fake.mu.Unlock()
+	must(t, h.bot.Refresh(ctx, false))
+	if got := h.fake.count("deleteMessage"); got != 1 {
+		t.Fatalf("expected one delete attempt, got %d", got)
+	}
+	h.fake.mu.Lock()
+	_, stillThere := h.fake.messages[alertID]
+	h.fake.mu.Unlock()
+	if !stillThere {
+		t.Fatal("failed deletion must leave the alert in the chat")
+	}
+
+	// Next refresh retries the deletion even though usage did not drop again.
+	h.now = h.now.Add(time.Minute)
+	h.fake.mu.Lock()
+	h.fake.failDeletes = false
+	h.fake.mu.Unlock()
+	must(t, h.bot.Refresh(ctx, false))
+	if got := h.fake.count("deleteMessage"); got != 2 {
+		t.Fatalf("expected a retry, got %d delete calls", got)
+	}
+	h.fake.mu.Lock()
+	_, stillThere = h.fake.messages[alertID]
+	h.fake.mu.Unlock()
+	if stillThere {
+		t.Fatal("alert must be gone after the retry succeeds")
+	}
+}
+
+func TestFailedAlertSendIsRetried(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, 1)
+	must(t, h.bot.Refresh(ctx, false))
+
+	h.now = h.now.Add(5 * time.Minute)
+	h.claude.CapturedAt = h.now
+	h.claude.Session.Percent = 90
+	h.fake.mu.Lock()
+	h.fake.failSends = true
+	h.fake.mu.Unlock()
+	must(t, h.bot.Refresh(ctx, false))
+	if got := len(h.bot.alerts.Windows["claude_5h"].Notified); got != 0 {
+		t.Fatalf("failed send must not mark threshold notified: %v", h.bot.alerts.Windows["claude_5h"].Notified)
+	}
+
+	h.now = h.now.Add(time.Minute)
+	h.fake.mu.Lock()
+	h.fake.failSends = false
+	h.fake.mu.Unlock()
+	must(t, h.bot.Refresh(ctx, false))
+	if got := len(h.bot.alerts.Windows["claude_5h"].Notified); got != 1 {
+		t.Fatalf("alert must be sent on the next refresh: %v", h.bot.alerts.Windows["claude_5h"].Notified)
+	}
+}
+
+func TestPerModelClaudeAlerts(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, 1)
+	h.claude.Others = []usage.Window{{Key: "opus", Label: "Opus", Percent: 96, ResetsAt: h.now.Add(24 * time.Hour)}}
+	must(t, h.bot.Refresh(ctx, false))
+	st := h.bot.alerts.Windows["claude_opus"]
+	if st == nil || len(st.Notified) != 2 {
+		t.Fatalf("per-model window must be tracked: %+v", st)
+	}
+}
+
+func TestFetchAllKeepsPartialResultsAndServiceCache(t *testing.T) {
+	ctx := context.Background()
+	fake, tg := newFake(t)
+	now := time.Date(2026, 11, 3, 9, 25, 0, 0, time.UTC)
+	servicesOK := true
+	src := Sources{
+		OpenAI: func(context.Context) (*usage.OpenAI, error) {
+			return &usage.OpenAI{
+				CapturedAt: now,
+				CodexErr:   true,
+				Billing:    &usage.Billing{TodayUSD: 1.25},
+			}, nil
+		},
+		Services: []ServiceSource{{
+			Name: "OpenAI",
+			Fetch: func(context.Context) (*usage.Service, error) {
+				if !servicesOK {
+					return nil, errors.New("status page down")
+				}
+				return &usage.Service{Name: "OpenAI", CapturedAt: now, Indicator: "none", Summary: "All Systems Operational"}, nil
+			},
+		}},
+	}
+	b, err := New(tg, src, Options{
+		ChatID: 1, RefreshInterval: time.Hour, CacheTTL: time.Minute,
+		MessagePath: filepath.Join(t.TempDir(), "msg.json"),
+		AlertPath:   filepath.Join(t.TempDir(), "alerts.json"),
+		OffsetPath:  filepath.Join(t.TempDir(), "offset"),
+		Location:    time.UTC,
+		Now:         func() time.Time { return now },
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	must(t, err)
+	must(t, b.Refresh(ctx, false))
+
+	servicesOK = false
+	now = now.Add(5 * time.Minute)
+	must(t, b.Refresh(ctx, false))
+	texts := fake.texts()
+	if len(texts) != 1 || !strings.Contains(texts[0], "Codex (subscription): read error") ||
+		!strings.Contains(texts[0], "API billing today: $1.25") ||
+		!strings.Contains(texts[0], "🌐 OpenAI: ✅ All Systems Operational") {
+		t.Fatalf("partial OpenAI result and cached status must be kept:\n%v", texts)
+	}
+}
+
+func TestCallbackOnGoneMessageAndFailedRefresh(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, 1)
+	must(t, h.bot.Refresh(ctx, false))
+
+	// The user deleted the status message: markup edits report "not found" and
+	// are ignored while Refresh posts a replacement.
+	h.fake.mu.Lock()
+	h.fake.messages = map[int64]string{}
+	h.fake.mu.Unlock()
+	h.bot.handle(ctx, telegram.Update{CallbackQuery: &telegram.CallbackQuery{
+		ID: "cb", Data: callbackRefresh,
+		Message: &telegram.Message{ID: 101, Chat: telegram.Chat{ID: 1, Type: "private"}},
+	}})
+	if got := len(h.fake.texts()); got != 1 {
+		t.Fatalf("refresh must recreate the deleted status message: %v", got)
+	}
+
+	// A failing edit during refresh leaves the failure label on the button.
+	h.now = h.now.Add(5 * time.Minute)
+	h.claude.CapturedAt = h.now
+	h.claude.Session.Percent = 40
+	h.fake.mu.Lock()
+	h.fake.failEdits = true
+	h.fake.mu.Unlock()
+	h.bot.handle(ctx, telegram.Update{CallbackQuery: &telegram.CallbackQuery{
+		ID: "cb", Data: callbackRefresh,
+		Message: &telegram.Message{ID: 102, Chat: telegram.Chat{ID: 1, Type: "private"}},
+	}})
+	h.fake.mu.Lock()
+	got := h.fake.markup[102]
+	h.fake.mu.Unlock()
+	if got != keyboard(buttonFailed) {
+		t.Fatalf("button after failed refresh = %s, want %s", got, keyboard(buttonFailed))
 	}
 }
 

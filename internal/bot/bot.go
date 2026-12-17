@@ -209,6 +209,11 @@ func (b *Bot) targets() []alerts.Target {
 	if c := b.claude.val; c != nil {
 		add("claude_5h", "Claude 5h", c.Session)
 		add("claude_week", "Claude week", c.Week)
+		for _, w := range c.Others {
+			if w.Key != "" {
+				add("claude_"+w.Key, "Claude "+w.Label, &w)
+			}
+		}
 	}
 	if o := b.openai.val; o != nil && o.Codex != nil {
 		add("codex_5h", "Codex 5h", o.Codex.Session)
@@ -224,7 +229,9 @@ func (b *Bot) processAlerts(ctx context.Context) error {
 		for _, id := range p.Delete {
 			if err := b.tg.DeleteMessage(ctx, b.msg.ChatID, id); err != nil && !telegram.IsGone(err) {
 				errs = append(errs, err)
+				continue
 			}
+			b.alerts.Deleted(p.Key, id)
 		}
 		for _, n := range p.Notify {
 			id, err := b.tg.SendMessage(ctx, b.msg.ChatID, render.Alert(n, b.opt.Location), "", false)
@@ -372,7 +379,15 @@ func (b *Bot) handleCallback(ctx context.Context, q *telegram.CallbackQuery) {
 	ack("")
 	chat, msg := q.Message.Chat.ID, q.Message.ID
 	if err := b.tg.EditMarkup(ctx, chat, msg, keyboard(buttonBusy)); err != nil && !telegram.IsNotModified(err) {
-		b.log.Debug("set busy button", "err", err)
+		if telegram.IsGone(err) {
+			b.mu.Lock()
+			if b.msg.MessageID == msg {
+				b.msg.MessageID = 0
+			}
+			b.mu.Unlock()
+		} else {
+			b.log.Debug("set busy button", "err", err)
+		}
 	}
 	if err := b.Refresh(ctx, true); err != nil {
 		b.log.Error("manual refresh", "err", err)

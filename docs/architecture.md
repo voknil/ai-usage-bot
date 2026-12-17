@@ -19,7 +19,7 @@ The dependency direction is one-way: providers know nothing about Telegram, `ren
 ## Refresh cycle
 
 1. **Fetch.** Each source has a cached value and a timestamp. A source is refetched when its value is older than `CACHE_TTL` or when the user pressed the button. A failure is logged and the previous value is kept, so a hiccup turns into a "stale" marker in the footer instead of an empty message.
-2. **Alerts.** The latest percentages go through `alerts.Evaluate`, which returns what to send and what to delete. The bot performs those Telegram calls and reports the new message IDs back with `Sent`, then persists the state.
+2. **Alerts.** The latest percentages go through `alerts.Evaluate`, which returns what to send and what to delete. The bot performs those Telegram calls and reports the new message IDs back with `Sent` and confirmed deletions with `Deleted` (failed deletions are retried on the next cycle), then persists the state.
 3. **Publish.** The text is rendered; if it equals the last published text nothing is sent. Otherwise the message is edited. "Message is not modified" is success; "message to edit not found" creates a new message and stores its ID.
 
 ## Decisions
