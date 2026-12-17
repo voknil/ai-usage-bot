@@ -160,7 +160,7 @@ func TestResetFormatting(t *testing.T) {
 	if got := r.resetShort(time.Time{}); got != "?" {
 		t.Errorf("zero reset = %q", got)
 	}
-	if got := r.resetLong(now.Add(-time.Hour)); got != "09:25 (in 0m)" && !strings.Contains(got, "(in 0m)") {
+	if got := r.resetLong(now.Add(-time.Hour)); got != "08:25 (in 0m)" {
 		t.Errorf("past reset must clamp to 0m, got %q", got)
 	}
 	// Same instant in another zone renders in the configured one.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -411,8 +410,6 @@ func readFile(t *testing.T, path string) []byte {
 	}
 	return data
 }
-
-var _ = fmt.Sprint
 
 func readFileQuiet(path string) []byte {
 	data, err := os.ReadFile(path)
