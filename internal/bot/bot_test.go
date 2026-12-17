@@ -188,6 +188,10 @@ func newHarness(t *testing.T, chatID int64) *harness {
 		t.Fatal(err)
 	}
 	h.bot = b
+	t.Cleanup(func() {
+		b.cancelLogin()
+		b.bg.Wait()
+	})
 	return h
 }
 

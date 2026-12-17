@@ -254,7 +254,11 @@ func (b *Bot) startLogin(ctx context.Context, chatID int64, kind loginKind) {
 	if kind == loginKimi {
 		_, _ = b.tg.SendMessage(ctx, chatID, "🔑 Update the Kimi API key:\n1. Open https://www.kimi.ai/code/console and create an API key.\n2. Send the key here (within 5 minutes). The message is deleted and the key is piped to codexbar. /cancel aborts.", "", false)
 		//nolint:gosec // bounded by loginTimeout and cleared on bot shutdown
-		go b.waitKimiKey(lctx, chatID, s)
+		b.bg.Add(1)
+		go func() {
+			defer b.bg.Done()
+			b.waitKimiKey(lctx, chatID, s)
+		}()
 		return
 	}
 
@@ -284,7 +288,11 @@ func (b *Bot) startLogin(ctx context.Context, chatID int64, kind loginKind) {
 	s.proc = proc
 	b.mu.Unlock()
 	//nolint:gosec // sign-in outlives the update call; bounded by kind.timeout() and bot shutdown
-	go b.waitLogin(lctx, chatID, s, proc)
+	b.bg.Add(1)
+	go func() {
+		defer b.bg.Done()
+		b.waitLogin(lctx, chatID, s, proc)
+	}()
 }
 
 func (b *Bot) waitLogin(ctx context.Context, chatID int64, s *loginSession, proc *loginProcess) {
@@ -358,7 +366,11 @@ func (b *Bot) handleLoginInput(ctx context.Context, m *telegram.Message) bool {
 		b.log.Debug("delete login input message", "err", err)
 	}
 	if kind == loginKimi {
-		go b.submitKimiKey(ctx, m.Chat.ID, s, text)
+		b.bg.Add(1)
+		go func() {
+			defer b.bg.Done()
+			b.submitKimiKey(ctx, m.Chat.ID, s, text)
+		}()
 		return true
 	}
 	if err := proc.submit(text); err != nil {

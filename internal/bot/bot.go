@@ -85,7 +85,8 @@ type Bot struct {
 	startCodexCmd  func(context.Context, func(string)) (*loginProcess, error)
 	setKimiKey     func(context.Context, string) error
 
-	mu         sync.Mutex // serialises refreshes and guards everything below
+	bg         sync.WaitGroup // tracks in-flight sign-in goroutines
+	mu         sync.Mutex     // serialises refreshes and guards everything below
 	claude     cached[usage.Claude]
 	openai     cached[usage.OpenAI]
 	services   []cached[usage.Service]
@@ -130,6 +131,7 @@ func New(tg *telegram.Client, src Sources, opt Options, log *slog.Logger) (*Bot,
 
 // Run refreshes on a schedule and serves button presses until ctx ends.
 func (b *Bot) Run(ctx context.Context) error {
+	defer b.bg.Wait()
 	defer b.cancelLogin()
 	var wg sync.WaitGroup
 	wg.Add(1)
