@@ -603,8 +603,8 @@ func TestCallbackOnGoneMessageAndFailedRefresh(t *testing.T) {
 	h.fake.mu.Lock()
 	got := h.fake.markup[102]
 	h.fake.mu.Unlock()
-	if got != keyboard(buttonFailed) {
-		t.Fatalf("button after failed refresh = %s, want %s", got, keyboard(buttonFailed))
+	if got != h.bot.keyboard(buttonFailed) {
+		t.Fatalf("button after failed refresh = %s, want %s", got, h.bot.keyboard(buttonFailed))
 	}
 }
 

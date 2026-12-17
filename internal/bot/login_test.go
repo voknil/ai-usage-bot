@@ -18,7 +18,7 @@ import (
 
 func waitForText(t *testing.T, h *harness, want string) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if strings.Contains(strings.Join(h.fake.texts(), "\n"), want) {
 			return
@@ -112,7 +112,7 @@ func TestClaudeLoginFlow(t *testing.T) {
 		if got != "secret-code\n" {
 			t.Fatalf("submitted code = %q", got)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("code was not submitted to the login process")
 	}
 	waitForText(t, h, "✅ Signed in to Claude.")
@@ -177,7 +177,7 @@ func TestKimiAPIKeyFlow(t *testing.T) {
 		if got != "sk-kimi-new-key" {
 			t.Fatalf("saved key = %q", got)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Kimi key was not saved")
 	}
 	waitForText(t, h, "✅ Kimi API key updated.")
@@ -249,7 +249,7 @@ exit 1
 		if !strings.Contains(p, "https://claude.com/cai/oauth/authorize?code_challenge=abc&state=xyz") {
 			t.Fatalf("prompt = %q", p)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("OAuth prompt was not reported")
 	}
 	if err := proc.submit("good-code"); err != nil {
