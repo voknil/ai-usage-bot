@@ -1,33 +1,30 @@
 # ai-usage-bot
 
-A small Telegram bot that keeps **one message** up to date with your AI subscription limits — Claude Code, Codex — plus today's OpenAI API spend and the providers' public status, and warns you before a limit runs out.
+A small Telegram bot that keeps **one message** up to date with your AI subscription limits — Claude Code, Codex and other CodexBar providers (Kimi, …) — plus today's OpenAI API spend and the providers' public status, and warns you before a limit runs out.
 
 [![CI](https://github.com/voknil/ai-usage-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/voknil/ai-usage-bot/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-The first two lines are written for the chat list, so you can read the numbers without opening the chat:
+The opening lines are written for the chat list, so you can read the numbers without opening the chat:
 
 ```text
-5h: 24% used · rst 11:30
-Week: 34% used · rst Fri 08:00
+🟢 Claude · 5h 19% · week 34%
+🟢 Codex · 5h 0% · week 16%
 
-Current session
-[####--------------] 24% used
-Resets: 11:30 (in 3h 13m)
+◆ Claude Code
+🟢 5h · 19% · resets 11:30
+🟢 Weekly · 34% · resets Fri 08:00
+🟢 Fable · 0% · resets Fri 08:00
 
-Weekly limits
-All models
-[######------------] 34% used
-Resets: 08:00 (in 71h 43m)
-
-🤖 OpenAI
-Codex 5h: 1% used · rst 13:00
-Codex week: 17% used · rst Wed 11:00
-API billing today: $2.19 (gpt-5 $2.15, gpt-5-mini $0.03)
+◆ OpenAI / Codex
+🟢 5h · 0% · resets 13:00
+🟢 Weekly · 16% · resets Wed 11:00
+Free resets: 2
+API billing today: $2.19 (gpt-a $2.15, gpt-b $0.03)
 
 🌐 Anthropic: ✅ All Systems Operational
 🌐 OpenAI: ✅ All Systems Operational
-✅ Updated: 08:16 (0m ago)
+✅ Updated: 09:20 (5m ago)
 ```
 
 An inline **↻ Refresh** button refreshes everything on demand. When a provider's credentials are missing or rejected (logged out, expired token, HTTP 401), a **🔑 Claude**, **🔑 Codex** or **🔑 Kimi** button appears too — never on plain network errors. Everything is done from the chat, without shell access:
@@ -42,7 +39,7 @@ An inline **↻ Refresh** button refreshes everything on demand. When a provider
 
 - **One message, edited in place** — no stream of notifications; it is only edited when something changed.
 - **Every provider is optional.** Only have Claude Code, only Codex, or only an OpenAI key? The bot detects what is installed and shows just that; with nothing found it still shows the providers' public status. Set `PROVIDERS` to override the detection.
-- **Claude Code** limits (session, week, per-model) from the OAuth usage API, falling back to `claude /usage`.
+- **Claude Code** limits (session, week, per-model) and **extra usage credits** from the OAuth usage API (credentials file, or the macOS login keychain with `CLAUDE_KEYCHAIN`), falling back to `claude /usage`.
 - **Codex** 5-hour and weekly limits through [CodexBar](https://codexbar.app), and **OpenAI API spend** for today through the organization costs API. Each part is optional and independent.
 - **Additional providers** enabled in CodexBar appear automatically when CodexBar is installed. The bot shows any quota windows they report.
 - **Threshold alerts** (85% and 95% by default) appear in the status and as separate Telegram messages. Tap **Dismiss** to delete a warning. Warnings are also retracted when the quota resets.
@@ -107,12 +104,12 @@ Coming from the shell version? See [docs/migration.md](docs/migration.md) — yo
 
 | Provider | What is read | Needs |
 |---|---|---|
-| Claude Code | session, weekly and per-model limits | the `claude` CLI, or its OAuth credentials file |
-| Codex (ChatGPT) | 5-hour and weekly limits | the [CodexBar](https://codexbar.app) CLI |
+| Claude Code | session, weekly, per-model and extra-usage credit limits | the `claude` CLI, its OAuth credentials file, or the macOS login keychain (`CLAUDE_KEYCHAIN`) |
+| Codex (ChatGPT) and other CodexBar providers | 5-hour, weekly and monthly quota windows | the [CodexBar](https://codexbar.app) CLI |
 | OpenAI API | today's spend, by model | `OPENAI_ADMIN_KEY` |
 | Anthropic / OpenAI / Kimi status | overall health, degraded components, incidents | nothing |
 
-Other providers (Kimi, Gemini, …) are not supported yet. Adding one is a small package; see [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/architecture.md](docs/architecture.md), or open a feature request with a link to where the provider exposes its usage.
+Providers enabled in CodexBar (such as Kimi or Gemini) appear automatically; use `PROVIDER_ORDER` to arrange them. For a native integration, see [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/architecture.md](docs/architecture.md), or open a feature request with a link to where the provider exposes its usage.
 
 ## Commands
 
@@ -123,7 +120,7 @@ Other providers (Kimi, Gemini, …) are not supported yet. Adding one is a small
 | `ai-usage-bot doctor` | Read every source, print the result and a preview. Sends nothing. |
 | `ai-usage-bot version` | Print the version. |
 
-In the chat: `/start` (re)creates the status message, `/status` does the same, `/cancel` aborts a pending Claude sign-in.
+In the chat: `/start` (re)creates the status message, `/status` does the same, `/cancel` aborts a pending sign-in (Claude, Codex or Kimi).
 
 ## Configuration
 
@@ -154,8 +151,8 @@ Settings come from the environment and an optional `.env` file (`BOT_ENV` points
  claude (API → CLI)  ─┐
  codexbar / costs API ├─▶ cache ─▶ render ─▶ one Telegram message (edited in place)
  status pages ────────┘      │
-                             └─▶ alerts ─▶ warning messages (deleted on reset)
- Telegram updates ─▶ /start, refresh button
+                             └─▶ alerts ─▶ warning messages (deleted on reset or Dismiss)
+ Telegram updates ─▶ /start, /cancel, refresh and sign-in buttons
 ```
 
 One process does everything: a ticker refreshes stale sources, the update loop long-polls Telegram, and a mutex keeps the two from racing. Details and design decisions are in [docs/architecture.md](docs/architecture.md).
@@ -164,6 +161,7 @@ One process does everything: a ticker refreshes stale sources, the update loop l
 
 - The bot token is only ever part of the request URL to `api.telegram.org` (Telegram's design) and is scrubbed from every error message.
 - Button presses and commands are accepted from the owner's chat only.
+- Sign-in buttons appear only on authentication errors, never on transient network failures. Pasted OAuth codes and API keys are deleted from the chat and passed to the provider CLI over stdin, never as command-line arguments.
 - `OPENAI_ADMIN_KEY` should be scoped to `api.usage.read`: it can read usage, not spend money or change settings.
 - `.env`, `state/` and `logs/` are git-ignored. Do not commit them.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
